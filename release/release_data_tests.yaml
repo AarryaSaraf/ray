@@ -1299,7 +1299,7 @@
 
   run:
     timeout: 5400
-    script: RAY_DATA_DEFAULT_SHUFFLE_STRATEGY={{shuffle_strategy}} python tpch/tpch_q6.py --sf 100
+    script: RAY_DATA_DEFAULT_SHUFFLE_STRATEGY={{shuffle_strategy}} python tpch/tpch_q6.py --sf 1000
 
 - name: "tpch_q7_{{scaling}}_{{shuffle_strategy}}"
   python: "3.10"
@@ -1407,7 +1407,7 @@
 
   run:
     timeout: 5400
-    script: RAY_DATA_DEFAULT_SHUFFLE_STRATEGY={{shuffle_strategy}} python tpch/tpch_q11.py --sf 100
+    script: RAY_DATA_DEFAULT_SHUFFLE_STRATEGY={{shuffle_strategy}} python tpch/tpch_q11.py --sf 1000
 
 - name: "tpch_q12_{{scaling}}_{{shuffle_strategy}}"
   python: "3.10"
@@ -1457,7 +1457,7 @@
 
   run:
     timeout: 5400
-    script: RAY_DATA_DEFAULT_SHUFFLE_STRATEGY={{shuffle_strategy}} python tpch/tpch_q13.py --sf 100
+    script: RAY_DATA_DEFAULT_SHUFFLE_STRATEGY={{shuffle_strategy}} python tpch/tpch_q13.py --sf 1000
 
 - name: "tpch_q14_{{scaling}}_{{shuffle_strategy}}"
   python: "3.10"
@@ -1473,7 +1473,7 @@
 
   run:
     timeout: 5400
-    script: RAY_DATA_DEFAULT_SHUFFLE_STRATEGY={{shuffle_strategy}} python tpch/tpch_q14.py --sf 100
+    script: RAY_DATA_DEFAULT_SHUFFLE_STRATEGY={{shuffle_strategy}} python tpch/tpch_q14.py --sf 1000
 
 - name: "tpch_q15_{{scaling}}_{{shuffle_strategy}}"
   python: "3.10"
@@ -1507,7 +1507,7 @@
 
   run:
     timeout: 5400
-    script: RAY_DATA_DEFAULT_SHUFFLE_STRATEGY={{shuffle_strategy}} python tpch/tpch_q15.py --sf 100
+    script: RAY_DATA_DEFAULT_SHUFFLE_STRATEGY={{shuffle_strategy}} python tpch/tpch_q15.py --sf 1000
 
 - name: "tpch_q17_{{scaling}}_{{shuffle_strategy}}"
   python: "3.10"
