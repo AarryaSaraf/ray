@@ -1575,7 +1575,7 @@
   frequency: nightly
   matrix:
     setup:
-      query: [q1, q8, q13, q15, q21, q22]
+      query: [q1, q6, q8, q11, q13, q14, q15, q16, q19, q21, q22]
 
   cluster:
     anyscale_sdk_2026: true
