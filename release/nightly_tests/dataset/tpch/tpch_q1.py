@@ -1,11 +1,19 @@
+import time
 import ray
 from ray.data.aggregate import Count, Mean, Sum
 from ray.data.expressions import col
-from common import parse_tpch_args, load_table, to_f64, run_tpch_benchmark
+from common import (
+    parse_tpch_args,
+    load_table,
+    to_f64,
+    run_tpch_benchmark,
+    print_timeline,
+)
 
 
 def main(args):
     materialized = []  # the last run's result, for its per-operator stats
+    clock = {}  # the last run's start and end, as time.time()
 
     def benchmark_fn():
         # The TPC-H queries are a widely used set of benchmarks to measure the
@@ -13,6 +21,7 @@ def main(args):
         # https://www.tpc.org/tpch/
         from datetime import datetime
 
+        clock["started"] = time.time()
         ds = load_table("lineitem", args.sf)
 
         ds = ds.filter(expr=col("l_shipdate") <= datetime(1998, 9, 2))
@@ -72,6 +81,7 @@ def main(args):
             )
             .materialize()
         ]
+        clock["returned"] = time.time()
 
         # Report arguments for the benchmark.
         return vars(args)
@@ -87,8 +97,15 @@ def main(args):
 
     seconds = run_tpch_benchmark("tpch_q1", benchmark_fn, repeat=args.repeat)
     print(materialized[0].stats())
+    try:
+        print_timeline(materialized[0], clock["started"], clock["returned"])
+    except Exception as error:  # the timeline must not fail a finished run
+        print(f"timeline failed: {error!r}")
     # Printed last so that it is in the tail of the log that Buildkite keeps.
     print(f"Q1 runs: {seconds}; pyarrow {pyarrow.__version__}, polars {polars_version}")
+    # On this branch the job's log is collected before its last seconds arrive: wait.
+    print("", flush=True)
+    time.sleep(45)
 
 
 if __name__ == "__main__":
