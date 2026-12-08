@@ -5,6 +5,8 @@ from common import parse_tpch_args, load_table, to_f64, run_tpch_benchmark
 
 
 def main(args):
+    materialized = []  # the last run's result, for its per-operator stats
+
     def benchmark_fn():
         # The TPC-H queries are a widely used set of benchmarks to measure the
         # performance of data processing systems. See
@@ -41,7 +43,7 @@ def main(args):
             ]
         )
 
-        _ = (
+        materialized[:] = [
             ds.groupby(["l_returnflag", "l_linestatus"])
             .aggregate(
                 Sum(on="l_quantity_f", alias_name="sum_qty"),
@@ -69,7 +71,7 @@ def main(args):
                 ]
             )
             .materialize()
-        )
+        ]
 
         # Report arguments for the benchmark.
         return vars(args)
@@ -84,6 +86,7 @@ def main(args):
         polars_version = "not installed"
 
     seconds = run_tpch_benchmark("tpch_q1", benchmark_fn, repeat=args.repeat)
+    print(materialized[0].stats())
     # Printed last so that it is in the tail of the log that Buildkite keeps.
     print(f"Q1 runs: {seconds}; pyarrow {pyarrow.__version__}, polars {polars_version}")
 
