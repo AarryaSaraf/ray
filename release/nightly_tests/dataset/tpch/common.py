@@ -122,7 +122,11 @@ def load_table(
     return ds
 
 
-def run_tpch_benchmark(name: str, benchmark_fn):
+def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1):
     benchmark = Benchmark()
-    benchmark.run_fn(name, benchmark_fn)
+    for run in range(repeat):  # the first run is cold, the rest warm
+        benchmark.run_fn(name if run == 0 else f"{name}_warm{run}", benchmark_fn)
     benchmark.write_result()
+    return {
+        case: round(metrics["time"], 2) for case, metrics in benchmark.result.items()
+    }

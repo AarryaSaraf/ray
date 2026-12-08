@@ -74,13 +74,18 @@ def main(args):
         # Report arguments for the benchmark.
         return vars(args)
 
-    import polars
     import pyarrow
 
-    print(f"Versions: pyarrow {pyarrow.__version__}, polars {polars.__version__}")
-    run_tpch_benchmark("tpch_q1", benchmark_fn)
-    for run in range(1, args.repeat):  # the first run is cold, the rest warm
-        run_tpch_benchmark(f"tpch_q1_warm{run}", benchmark_fn)
+    try:
+        import polars
+
+        polars_version = polars.__version__
+    except ImportError:
+        polars_version = "not installed"
+
+    seconds = run_tpch_benchmark("tpch_q1", benchmark_fn, repeat=args.repeat)
+    # Printed last so that it is in the tail of the log that Buildkite keeps.
+    print(f"Q1 runs: {seconds}; pyarrow {pyarrow.__version__}, polars {polars_version}")
 
 
 if __name__ == "__main__":
