@@ -104,6 +104,7 @@ def parse_tpch_args(description: str = "TPC-H Benchmark") -> argparse.Namespace:
         default=1,
         help="Scale factor",
     )
+    parser.add_argument("--repeat", type=int, default=1, help="Runs of the query")
     return parser.parse_args()
 
 

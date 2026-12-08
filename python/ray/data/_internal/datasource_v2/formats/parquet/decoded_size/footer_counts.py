@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from typing import Iterable, Sequence
 
 from pyarrow.parquet import ColumnChunkMetaData, RowGroupMetaData
@@ -114,12 +115,44 @@ class LeafChunk:
             return 0
         statistics = chunk.statistics
         if statistics is None or not statistics.has_min_max:
-            return None
+            return self._distinct_count_string_bytes(values)
         longest = max(len(statistics.min_raw), len(statistics.max_raw))
         # The uncompressed bytes hold most values' bytes once the dictionary outgrows
         # its page and the rest are written PLAIN, or when every value is distinct.
         return max(
             math.ceil(_MIN_MAX_LENGTH_FACTOR * longest * values),
+            chunk.total_uncompressed_size,
+        )
+
+    def _distinct_count_string_bytes(self, values: int) -> int | None:
+        """Experiment only: the values' bytes from the dictionary page's size and
+        the footer's distinct count, for a chunk without min and max."""
+        chunk = self.chunk
+        statistics = chunk.statistics
+        if not _DISTINCT_FALLBACK or statistics is None:
+            return None
+        if not statistics.has_distinct_count or not chunk.has_dictionary_page:
+            return None
+        distinct = statistics.distinct_count
+        # The footer gives the dictionary page as stored: header included, compressed.
+        stored = chunk.data_page_offset - chunk.dictionary_page_offset
+        if distinct <= 0 or stored <= 0:
+            return None
+        low = max(stored - _SMALLEST_PAGE_HEADER, 1)
+        saved = max(chunk.total_uncompressed_size - chunk.total_compressed_size, 0)
+        high = min(stored + saved, chunk.total_uncompressed_size)
+        if chunk.compression == "UNCOMPRESSED":
+            page = low
+        elif high <= 1.25 * low:
+            page = high
+        elif low <= 256:
+            page = low
+        else:
+            page = min(high, 4 * low)
+        # A dictionary page stores each value as a 4-byte length and its bytes.
+        mean = max(page / distinct - 4, 1)
+        return max(
+            math.ceil(_MIN_MAX_LENGTH_FACTOR * mean * values),
             chunk.total_uncompressed_size,
         )
 
@@ -221,6 +254,11 @@ def leaf_chunks(
 # longer of its min and max: on TPC-H and synthetic web logs that alone ran from
 # 0.94 to 1.25 times the true bytes.
 _MIN_MAX_LENGTH_FACTOR = 1.1
+
+# Experiment only: size a dictionary-encoded string chunk without min and max from
+# its distinct count instead of leaving it unestimated.
+_DISTINCT_FALLBACK = os.environ.get("RAY_DATA_PARQUET_DISTINCT_FALLBACK", "0") == "1"
+_SMALLEST_PAGE_HEADER = 13
 
 # A string chunk's encodings when its footer bounds its values' bytes: no
 # dictionary or shared prefixes, and RLE or BIT_PACKED only for its levels.
