@@ -1,5 +1,6 @@
 import functools
 import logging
+import os
 import typing
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Union
@@ -51,7 +52,13 @@ if typing.TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-_SHUFFLE_REDUCE_RUNTIME_ENV = {"env_vars": {"POLARS_MAX_THREADS": "1"}}
+# Experiment only: RAY_DATA_SHUFFLE_REDUCE_PLAIN_WORKERS=1 drops the runtime_env, so
+# that reduce tasks run on the node's ordinary workers.
+_SHUFFLE_REDUCE_RUNTIME_ENV = (
+    {}
+    if os.environ.get("RAY_DATA_SHUFFLE_REDUCE_PLAIN_WORKERS") == "1"
+    else {"env_vars": {"POLARS_MAX_THREADS": "1"}}
+)
 
 
 class ShuffleReduceOp(PhysicalOperator):
@@ -217,6 +224,8 @@ class ShuffleReduceOp(PhysicalOperator):
             remote_args["runtime_env"] = merge_runtime_envs(
                 _SHUFFLE_REDUCE_RUNTIME_ENV, user_runtime_env
             )
+        if not remote_args["runtime_env"]:
+            del remote_args["runtime_env"]
         remote_args["name"] = self.name
         remote_args["num_returns"] = "streaming"
 

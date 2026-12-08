@@ -133,3 +133,42 @@ def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1):
     return {
         case: round(metrics["time"], 2) for case, metrics in benchmark.result.items()
     }
+
+
+def print_timeline(dataset, started: float, returned: float):
+    """Print when each operator's blocks started and ended, in seconds after ``started``."""
+
+    def walk(stats):
+        for parent in stats.parents or []:
+            walk(parent)
+        for name, blocks in stats.metadata.items():
+            spans = [
+                (
+                    b.exec_stats.start_unix_time_s - started,
+                    b.exec_stats.start_unix_time_s + b.exec_stats.wall_time_s - started,
+                    b.num_rows or 0,
+                )
+                for b in blocks
+                if b.exec_stats is not None and b.exec_stats.start_unix_time_s
+            ]
+            if not spans:
+                print(f"timeline {name[:45]}: no block times")
+                continue
+            print(
+                f"timeline {name[:45]}: {len(spans)} blocks, first starts "
+                f"{min(s[0] for s in spans):.2f} s, last ends {max(s[1] for s in spans):.2f} s"
+            )
+            if len(spans) >= 20:
+                rows = [0] * (int(returned - started) + 2)
+                for _, end, num_rows in spans:
+                    rows[min(max(int(end), 0), len(rows) - 1)] += num_rows
+                done, total = [], 0
+                for in_second in rows:
+                    total += in_second
+                    done.append(f"{total / 1e6:.0f}")
+                print(
+                    "  million rows in blocks ended by each second: " + " ".join(done)
+                )
+
+    walk(dataset._raw_stats())
+    print(f"timeline query returned at {returned - started:.2f} s")

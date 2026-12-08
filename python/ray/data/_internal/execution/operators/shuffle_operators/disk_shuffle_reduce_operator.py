@@ -609,6 +609,8 @@ class DiskHashShuffleReduceOp(PhysicalOperator):
             remote_args["runtime_env"] = merge_runtime_envs(
                 _SHUFFLE_REDUCE_RUNTIME_ENV, user_runtime_env
             )
+        if not remote_args["runtime_env"]:
+            del remote_args["runtime_env"]
         remote_args["name"] = self.name
         remote_args["num_returns"] = "streaming"
         remote_args = merge_label_selector(
