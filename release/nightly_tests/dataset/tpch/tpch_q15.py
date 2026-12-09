@@ -76,7 +76,7 @@ def main(args):
 
         return vars(args)
 
-    run_tpch_benchmark("tpch_q15", benchmark_fn, repeat=args.repeat)
+    run_tpch_benchmark("tpch_q15", benchmark_fn, repeat=args.repeat, report_tasks=True)
 
 
 if __name__ == "__main__":

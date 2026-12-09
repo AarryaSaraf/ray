@@ -1855,10 +1855,11 @@
     timeout: 5400
     script: python tpch/tpch_q1.py --sf 1000 --repeat 3
 
-# Experiment only: round 7, Q22 and Q15 with read tasks of 128 MiB (the default before
-# #68811) against 512 MiB (the default since), otherwise as the nightly tests run them.
-# "fix" sizes dictionary strings from their distinct count, as PR #68966 does.
-- name: "tpch_r7_{{variant}}"
+# Experiment only: round 8, Q22 and Q15 with read tasks of 128 MiB (the default before
+# #68811) against 512 MiB (the default since), and Q22 at 32 MiB, otherwise as the nightly
+# tests run them. Each run prints when and on which node every task ran. "fix" sizes
+# dictionary strings from their distinct count, as PR #68966 does.
+- name: "tpch_r8_{{variant}}"
   python: "3.11"
   group: data-tpch
   frequency: manual
@@ -1883,8 +1884,8 @@
       - with: {variant: q15_mem_bin512_b, query: q15, disk: "0", bin: "536870912", fix: "0"}
       - with: {variant: q22_mem_bin512_fix_a, query: q22, disk: "0", bin: "536870912", fix: "1"}
       - with: {variant: q22_mem_bin512_fix_b, query: q22, disk: "0", bin: "536870912", fix: "1"}
-      - with: {variant: q15_mem_bin512_fix_a, query: q15, disk: "0", bin: "536870912", fix: "1"}
-      - with: {variant: q15_mem_bin512_fix_b, query: q15, disk: "0", bin: "536870912", fix: "1"}
+      - with: {variant: q22_mem_bin32_a, query: q22, disk: "0", bin: "33554432", fix: "0"}
+      - with: {variant: q22_mem_bin32_b, query: q22, disk: "0", bin: "33554432", fix: "0"}
 
   cluster:
     anyscale_sdk_2026: true
@@ -1895,6 +1896,8 @@
         RAY_DATA_PARQUET_BIN_PACKING_BYTES: "{{bin}}"
         RAY_DATA_PARQUET_DISTINCT_FALLBACK: "{{fix}}"
         RAY_max_direct_call_object_size: "8192"
+        RAY_MAX_LIMIT_FROM_API_SERVER: "100000"
+        RAY_MAX_LIMIT_FROM_DATA_SOURCE: "100000"
         RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
     cluster_compute: fixed_size_all_to_all_compute.yaml
 
