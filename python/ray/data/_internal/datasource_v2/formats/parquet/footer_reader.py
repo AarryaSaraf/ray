@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dataclass_field
 from typing import (
@@ -344,6 +345,8 @@ class FooterReader:
             DEFAULT_RETRIED_IO_ERRORS,
         )
 
+        # Experiment only: when this actor started and first read, printed to the log.
+        constructor_entered = time.time()
         self.retried_io_errors = (
             list(retried_io_errors)
             if retried_io_errors is not None
@@ -438,6 +441,18 @@ class FooterReader:
         # The last few ``_leaf_profiles``. The footer threads only ever swap in a
         # new list, so they need no lock.
         self._kept_profiles: list[_KeptProfiles] = []
+        self._first_call = True
+        try:
+            import psutil
+
+            process_started = psutil.Process().create_time()
+        except Exception:
+            process_started = 0.0
+        print(
+            f"footer actor times: worker process started {process_started:.2f}, "
+            f"constructor entered {constructor_entered:.2f}, done {time.time():.2f}",
+            flush=True,
+        )
 
     def _partition_values(self, path: str) -> dict[str, Any]:
         """``path``'s partition values, as the read tasks parse them."""
@@ -1051,6 +1066,8 @@ class FooterReader:
         yield of a footer that landed behind a slower one, never the read itself.
         """
         partition_values = partition_values or {}
+        first_call, self._first_call = self._first_call, False
+        call_entered = time.time()
         futures = [
             self.pool.submit(
                 self._read_and_chunk, file, partition_values.get(file.path)
@@ -1061,6 +1078,13 @@ class FooterReader:
         total_row_groups = 0
         for future in futures:
             chunk = future.result()
+            if first_call:
+                first_call = False
+                print(
+                    f"footer actor times: first call entered {call_entered:.2f}, "
+                    f"first footer read {time.time():.2f}, {len(files)} files",
+                    flush=True,
+                )
             if not chunk.row_groups:
                 # Only occurs if the file is empty or all row groups are filtered out.
                 continue
