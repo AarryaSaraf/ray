@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import time
 from typing import (
     TYPE_CHECKING,
     AbstractSet,
@@ -396,7 +397,10 @@ class FooterFileIndexer(NonSamplingFileIndexer):
         def submit(pool: LazyActorPool, batch: List[FileInfo]) -> Any:
             # Streaming ``@ray.method``; stub types ``.remote`` as ``ObjectRef``
             # and don't preserve the method's keyword args.
-            return pool.next_actor().read_footers.remote(
+            marks.setdefault("first files listed", time.time())
+            actor = pool.next_actor()
+            marks.setdefault("actors requested", time.time())
+            return actor.read_footers.remote(
                 batch,
                 result_batch_size=self._result_batch_size,  # pyrefly: ignore[unexpected-keyword]
                 partition_values=self._listed_partition_values(
@@ -404,6 +408,9 @@ class FooterFileIndexer(NonSamplingFileIndexer):
                 ),  # pyrefly: ignore[unexpected-keyword]
             )
 
+        # Experiment only: when each part of the listing happened, printed to the log.
+        marks = {"entered": time.time()}
+        files_done = 0
         delivered_fully_matched_rows = 0
         # A bounded window keeps listing roughly demand-driven (matters under a
         # limit) and memory flat; the pool is killed even on an early return.
@@ -411,12 +418,22 @@ class FooterFileIndexer(NonSamplingFileIndexer):
         for _batch, gen in dispatch_batches(
             pool, self._batches(file_infos), submit, window=window
         ):
+            marks.setdefault("first window dispatched", time.time())
             for ref in gen:  # blocks until this generator's next result lands
                 # Actor results, so they may be unpickled inside the guard. Fetch
                 # before yielding so the consumer doesn't run with the flag lifted.
                 with allow_unsafe_unpickling():
                     chunked_files = ray.get(ref)
+                marks.setdefault("first footer back", time.time())
                 for chunked_file in chunked_files:
+                    files_done += 1
+                    if files_done in (1, 50, 100, 200, 500, 1000):
+                        print(
+                            f"listing times: {files_done} files at unix "
+                            f"{time.time():.2f}; "
+                            + ", ".join(f"{k} {v:.2f}" for k, v in marks.items()),
+                            flush=True,
+                        )
                     yield _chunked_file_to_manifest(chunked_file)
                     if limit is not None:
                         # Count only fully-matched (exact-survivor) rows so

@@ -85,7 +85,8 @@ def main(args):
         polars_version = "not installed"
 
     seconds = run_tpch_benchmark("tpch_q1", benchmark_fn, repeat=args.repeat)
-    print(materialized[0].stats())
+    # No stats() print: it would push the listing's lines out of the log tail.
+    print(f"timeline query started at unix {clock['started']:.2f}")
     try:
         print_timeline(materialized[0], clock["started"], clock["returned"])
     except Exception as error:  # the timeline must not fail a finished run
