@@ -1855,6 +1855,53 @@
     timeout: 5400
     script: python tpch/tpch_q1.py --sf 1000 --repeat 3
 
+# Experiment only: round 7, Q22 and Q15 with read tasks of 128 MiB (the default before
+# #68811) against 512 MiB (the default since), otherwise as the nightly tests run them.
+# "fix" sizes dictionary strings from their distinct count, as PR #68966 does.
+- name: "tpch_r7_{{variant}}"
+  python: "3.11"
+  group: data-tpch
+  frequency: manual
+  matrix:
+    setup:
+      variant: [q22_mem_bin128_a]
+      query: [q22]
+      disk: ["0"]
+      bin: ["134217728"]
+      fix: ["0"]
+    adjustments:
+      - with: {variant: q22_mem_bin128_b, query: q22, disk: "0", bin: "134217728", fix: "0"}
+      - with: {variant: q22_mem_bin512_a, query: q22, disk: "0", bin: "536870912", fix: "0"}
+      - with: {variant: q22_mem_bin512_b, query: q22, disk: "0", bin: "536870912", fix: "0"}
+      - with: {variant: q22_disk_bin128_a, query: q22, disk: "1", bin: "134217728", fix: "0"}
+      - with: {variant: q22_disk_bin128_b, query: q22, disk: "1", bin: "134217728", fix: "0"}
+      - with: {variant: q22_disk_bin512_a, query: q22, disk: "1", bin: "536870912", fix: "0"}
+      - with: {variant: q22_disk_bin512_b, query: q22, disk: "1", bin: "536870912", fix: "0"}
+      - with: {variant: q15_mem_bin128_a, query: q15, disk: "0", bin: "134217728", fix: "0"}
+      - with: {variant: q15_mem_bin128_b, query: q15, disk: "0", bin: "134217728", fix: "0"}
+      - with: {variant: q15_mem_bin512_a, query: q15, disk: "0", bin: "536870912", fix: "0"}
+      - with: {variant: q15_mem_bin512_b, query: q15, disk: "0", bin: "536870912", fix: "0"}
+      - with: {variant: q22_mem_bin512_fix_a, query: q22, disk: "0", bin: "536870912", fix: "1"}
+      - with: {variant: q22_mem_bin512_fix_b, query: q22, disk: "0", bin: "536870912", fix: "1"}
+      - with: {variant: q15_mem_bin512_fix_a, query: q15, disk: "0", bin: "536870912", fix: "1"}
+      - with: {variant: q15_mem_bin512_fix_b, query: q15, disk: "0", bin: "536870912", fix: "1"}
+
+  cluster:
+    anyscale_sdk_2026: true
+    byod:
+      python_depset: torch_cu128_data_joins_py3.11.lock
+      runtime_env:
+        RAY_DATA_ENABLE_DISK_SHUFFLE: "{{disk}}"
+        RAY_DATA_PARQUET_BIN_PACKING_BYTES: "{{bin}}"
+        RAY_DATA_PARQUET_DISTINCT_FALLBACK: "{{fix}}"
+        RAY_max_direct_call_object_size: "8192"
+        RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
+    cluster_compute: fixed_size_all_to_all_compute.yaml
+
+  run:
+    timeout: 5400
+    script: python tpch/tpch_{{query}}.py --sf 1000 --repeat 3
+
 # Experiment only: the same three runs on PyArrow 24.0.0, which still reports the
 # benchmark files' string min and max, so the size estimate needs no fallback.
 - name: "tpch_q1_exp_pa24_{{variant}}"
