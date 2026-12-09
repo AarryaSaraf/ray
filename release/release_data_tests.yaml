@@ -1695,6 +1695,46 @@
     timeout: 5400
     script: python tpch/tpch_q1.py --sf 1000 --repeat 3
 
+# Experiment only: round 4, read-step variants. Every job fixes string sizes and runs
+# shuffle reduce tasks on ordinary workers.
+- name: "tpch_q1_r4_{{variant}}"
+  python: "3.11"
+  group: data-tpch
+  frequency: manual
+  matrix:
+    setup:
+      variant: [base_a]
+      resbatch: ["1"]
+      coalesce: ["0"]
+      bin: ["536870912"]
+      nofooters: ["0"]
+    adjustments:
+      - with: {variant: base_b, resbatch: "1", coalesce: "0", bin: "536870912", nofooters: "0"}
+      - with: {variant: resbatch10, resbatch: "10", coalesce: "0", bin: "536870912", nofooters: "0"}
+      - with: {variant: wholefile, resbatch: "1", coalesce: "1073741824", bin: "536870912", nofooters: "0"}
+      - with: {variant: wholefile_resbatch10, resbatch: "10", coalesce: "1073741824", bin: "536870912", nofooters: "0"}
+      - with: {variant: bin256, resbatch: "1", coalesce: "0", bin: "268435456", nofooters: "0"}
+      - with: {variant: nofooters, resbatch: "1", coalesce: "0", bin: "536870912", nofooters: "1"}
+
+  cluster:
+    anyscale_sdk_2026: true
+    byod:
+      python_depset: torch_cu128_data_joins_py3.11.lock
+      runtime_env:
+        RAY_DATA_PARQUET_DISTINCT_FALLBACK: "1"
+        RAY_DATA_SHUFFLE_REDUCE_PLAIN_WORKERS: "1"
+        RAY_DATA_PARQUET_FOOTER_RESULT_BATCH_SIZE: "{{resbatch}}"
+        RAY_DATA_PARQUET_FOOTER_COALESCE_BYTES: "{{coalesce}}"
+        RAY_DATA_PARQUET_BIN_PACKING_BYTES: "{{bin}}"
+        RAY_DATA_PARQUET_LISTING_NO_FOOTERS: "{{nofooters}}"
+        RAY_max_direct_call_object_size: "8192"
+        RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
+    cluster_compute: fixed_size_all_to_all_compute.yaml
+
+  run:
+    timeout: 5400
+    script: python tpch/tpch_q1.py --sf 1000 --repeat 3
+
 # Experiment only: the same three runs on PyArrow 24.0.0, which still reports the
 # benchmark files' string min and max, so the size estimate needs no fallback.
 - name: "tpch_q1_exp_pa24_{{variant}}"

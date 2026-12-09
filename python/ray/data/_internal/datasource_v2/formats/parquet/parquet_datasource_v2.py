@@ -250,6 +250,16 @@ class ParquetDatasourceV2(FileDataSourceV2):
             FooterFileIndexer,
         )
 
+        if env_bool("RAY_DATA_PARQUET_LISTING_NO_FOOTERS", False):
+            # Experiment only: list files without reading footers, as Ray 2.58 did.
+            from ray.data._internal.datasource_v2.common.non_sampling_file_indexer import (
+                NonSamplingFileIndexer,
+            )
+
+            return NonSamplingFileIndexer(
+                ignore_missing_paths=self._ignore_missing_paths,
+                skip_paths=self._skip_paths,
+            )
         ctx = DataContext.get_current()
         return FooterFileIndexer(
             ignore_missing_paths=self._ignore_missing_paths,
@@ -449,6 +459,9 @@ def make_row_group_bin_packer(
     max_bin_bytes = env_integer(
         "RAY_DATA_PARQUET_BIN_PACKING_BYTES", DEFAULT_BIN_PACKING_BYTES
     )
+    if env_bool("RAY_DATA_PARQUET_LISTING_NO_FOOTERS", False):
+        # Experiment only: a one-byte bin gives every whole file its own read task.
+        max_bin_bytes = 1
     max_shared_open_bins = env_integer(
         "RAY_DATA_PARQUET_BIN_PACKING_MAX_SHARED_OPEN_BINS", 16
     )
