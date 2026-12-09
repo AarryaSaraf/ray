@@ -133,39 +133,79 @@ def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1):
 
 
 def print_timeline(dataset, started: float, returned: float):
-    """Print when each operator's blocks started and ended, in seconds after ``started``."""
+    """Print each operator's block and task times, in seconds after ``started``."""
+    seconds = int(returned - started) + 2
+
+    def cumulative(values):
+        out, total = [], 0
+        for value in values:
+            total += value
+            out.append(f"{total:.0f}")
+        return " ".join(out)
 
     def walk(stats):
         for parent in stats.parents or []:
             walk(parent)
         for name, blocks in stats.metadata.items():
-            spans = [
-                (
-                    b.exec_stats.start_unix_time_s - started,
-                    b.exec_stats.start_unix_time_s + b.exec_stats.wall_time_s - started,
-                    b.num_rows or 0,
-                )
-                for b in blocks
-                if b.exec_stats is not None and b.exec_stats.start_unix_time_s
-            ]
-            if not spans:
+            tasks = {}
+            blocks_ended, rows_ended = [0] * seconds, [0.0] * seconds
+            for block in blocks:
+                e = block.exec_stats
+                if e is None or not e.start_unix_time_s:
+                    continue
+                start = e.start_unix_time_s - started
+                end = start + e.wall_time_s
+                key = e.task_idx if e.task_idx is not None else -len(tasks) - 1
+                task = tasks.setdefault(
+                    key, [start, end, end, 0, 0.0, 0.0, 0.0]
+                )  # start, first block end, end, rows, block s, cpu s, worker's task s
+                task[0], task[1] = min(task[0], start), min(task[1], end)
+                task[2] = max(task[2], end)
+                task[3] += block.num_rows or 0
+                task[4] += e.wall_time_s
+                task[5] += e.cpu_time_s or 0
+                if block.task_exec_stats is not None:
+                    task[6] = max(task[6], block.task_exec_stats.task_wall_time_s)
+                second = min(max(int(end), 0), seconds - 1)
+                blocks_ended[second] += 1
+                rows_ended[second] += (block.num_rows or 0) / 1e6
+            if not tasks:
                 print(f"timeline {name[:45]}: no block times")
                 continue
+            ran = list(tasks.values())
             print(
-                f"timeline {name[:45]}: {len(spans)} blocks, first starts "
-                f"{min(s[0] for s in spans):.2f} s, last ends {max(s[1] for s in spans):.2f} s"
+                f"timeline {name[:45]}: {sum(blocks_ended)} blocks, {len(ran)} tasks, "
+                f"first starts {min(t[0] for t in ran):.2f} s, first block ends "
+                f"{min(t[1] for t in ran):.2f} s, last ends {max(t[2] for t in ran):.2f} s; "
+                f"block seconds {sum(t[4] for t in ran):.0f}, cpu seconds "
+                f"{sum(t[5] for t in ran):.0f}, worker task seconds {sum(t[6] for t in ran):.0f}"
             )
-            if len(spans) >= 20:
-                rows = [0] * (int(returned - started) + 2)
-                for _, end, num_rows in spans:
-                    rows[min(max(int(end), 0), len(rows) - 1)] += num_rows
-                done, total = [], 0
-                for in_second in rows:
-                    total += in_second
-                    done.append(f"{total / 1e6:.0f}")
-                print(
-                    "  million rows in blocks ended by each second: " + " ".join(done)
-                )
+            if sum(blocks_ended) < 20:
+                continue
+            print("  blocks ended by each second: " + cumulative(blocks_ended))
+            if sum(rows_ended) > 1:
+                print("  million rows ended by each second: " + cumulative(rows_ended))
+            if len(ran) < 20:
+                continue
+            running = [
+                sum(1 for t in ran if t[0] <= second + 0.5 < t[2])
+                for second in range(seconds)
+            ]
+            print(
+                "  tasks running at each half second mark: "
+                + " ".join(map(str, running))
+            )
+            for low, high in ((0, 4), (4, 8), (8, 16), (16, 24), (24, 1e9)):
+                group = [t for t in ran if low <= t[0] < high]
+                if group:
+                    n = len(group)
+                    print(
+                        f"  tasks started in {low}-{high:.0f} s: {n}, first block start to "
+                        f"last block end {sum(t[2] - t[0] for t in group) / n:.2f} s each, "
+                        f"first block ends after {sum(t[1] - t[0] for t in group) / n:.2f} s, "
+                        f"worker task {sum(t[6] for t in group) / n:.2f} s, "
+                        f"{sum(t[3] for t in group) / n / 1e6:.2f} M rows"
+                    )
 
     walk(dataset._raw_stats())
     print(f"timeline query returned at {returned - started:.2f} s")
