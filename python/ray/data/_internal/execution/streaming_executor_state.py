@@ -5,6 +5,7 @@ This is split out from streaming_executor.py to facilitate better unit testing.
 
 import dataclasses
 import logging
+import os
 import threading
 import time
 from collections import defaultdict
@@ -74,7 +75,10 @@ logger = logging.getLogger(__name__)
 Topology = Dict[PhysicalOperator, "OpState"]
 
 # Maximum time `process_completed_tasks` will block in `ray.wait()` waiting for tasks to complete.
-WAIT_FOR_TASK_COMPLETION_TIMEOUT_S = 0.1
+# Experiment only: RAY_DATA_WAIT_FOR_TASK_COMPLETION_TIMEOUT_S overrides the 0.1 s.
+WAIT_FOR_TASK_COMPLETION_TIMEOUT_S = float(
+    os.environ.get("RAY_DATA_WAIT_FOR_TASK_COMPLETION_TIMEOUT_S", "0.1")
+)
 
 
 class CompletedTasks(NamedTuple):
