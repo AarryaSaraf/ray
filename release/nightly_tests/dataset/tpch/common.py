@@ -1,4 +1,6 @@
 import argparse
+import os
+import sys
 import time
 
 import pyarrow as pa
@@ -115,7 +117,25 @@ def load_table(
     base_uri: str = "s3://ray-benchmark-data/tpch/parquet",
 ) -> ray.data.Dataset:
     path = f"{base_uri}/sf{scale_factor}/{table_name}"
-    ds = ray.data.read_parquet(path)
+    # Experiment only: TPCH_TABLE_BIN_BYTES="orders=134217728,customer=536870912" gives
+    # a table its own read task size. The packer reads the variable in read_parquet.
+    own = dict(
+        item.split("=")
+        for item in os.environ.get("TPCH_TABLE_BIN_BYTES", "").split(",")
+        if "=" in item
+    )
+    key = "RAY_DATA_PARQUET_BIN_PACKING_BYTES"
+    usual = os.environ.get(key)
+    if table_name in own:
+        os.environ[key] = own[table_name]
+    try:
+        ds = ray.data.read_parquet(path)
+    finally:
+        if table_name in own:
+            if usual is None:
+                del os.environ[key]
+            else:
+                os.environ[key] = usual
 
     if table_name in TABLE_COLUMNS:
         ds = ds.rename_columns(TABLE_COLUMNS[table_name])
@@ -139,7 +159,7 @@ def task_report(case: str, started: float, returned: float) -> list:
         except Exception as error:
             failure = repr(error)
     if tasks is None:
-        return [f"tasks {case}: listing failed: {failure}"]
+        return [f"stage {case}: listing failed: {failure}"]
     driver_node = ray.get_runtime_context().get_node_id()
     node_ids = sorted(
         (node["NodeID"] for node in ray.nodes() if node.get("Alive")),
@@ -152,9 +172,8 @@ def task_report(case: str, started: float, returned: float) -> list:
         if created is None or not started <= created / 1000 <= returned:
             continue
         groups.setdefault(task.name or task.func_or_class_name, []).append(task)
-    seconds = int(returned - started) + 2
     lines = [
-        f"tasks {case}: {len(tasks)} task records fetched (limit {limit}), "
+        f"stage {case}: {len(tasks)} task records fetched (limit {limit}), "
         f"{sum(map(len, groups.values()))} created in this run of "
         f"{returned - started:.2f} s; {len(node_ids)} nodes, n0 holds the driver"
     ]
@@ -192,36 +211,11 @@ def task_report(case: str, started: float, returned: float) -> list:
             running += change
             most = max(most, running)
         lines.append(
-            f"tasks {case} | {name[:60]} | {len(group)} tasks, min/median/max: created "
-            f"{spread(created)} s, started {spread([r[0] for r in ran])} s, ended "
-            f"{spread([r[1] for r in ran])} s, waited {spread([r[0] - r[2] for r in ran])} s, "
-            f"ran {spread([r[1] - r[0] for r in ran])} s; most at once {most}; per node "
-            + " ".join(f"{node}:{count}" for node, count in sorted(per_node.items()))
-        )
-        if "Read" not in name and "ListFiles" not in name:
-            continue
-        if len(group) <= 100:
-            lines.append(
-                "  each task, created/started/ended node: "
-                + "; ".join(
-                    f"{c:.1f}/{s:.1f}/{e:.1f} {node_names.get(t.node_id, '?')}"
-                    for s, e, c, t in sorted(ran, key=lambda r: r[2])
-                )
-            )
-            continue
-        lines.append(
-            "  created by each second: "
-            + " ".join(
-                str(sum(1 for c in created if c < second + 1))
-                for second in range(seconds)
-            )
-        )
-        lines.append(
-            "  running at each half second mark: "
-            + " ".join(
-                str(sum(1 for s, e, _, _ in ran if s <= second + 0.5 < e))
-                for second in range(seconds)
-            )
+            f"stage {case} | {name[:70]} | {len(group)} tasks | created "
+            f"{min(created):.1f}-{max(created):.1f} | ended "
+            f"{spread([r[1] for r in ran])} | ran {spread([r[1] - r[0] for r in ran])} | "
+            f"task seconds {sum(r[1] - r[0] for r in ran):.0f} | most at once {most} | "
+            f"nodes used {len(per_node)}"
         )
     return lines
 
@@ -239,18 +233,22 @@ def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1, report_tasks=Fa
         returned = time.time()
         if report_tasks:
             try:
-                reports += task_report(case, started, returned)
+                report = task_report(case, started, returned)
             except Exception as error:  # the report must not fail a finished run
-                reports.append(f"tasks {case}: report failed: {error!r}")
+                report = [f"stage {case}: report failed: {error!r}"]
+            # Printed after each run and again at the end: Buildkite keeps only the
+            # tail of the log and has dropped the last lines of some jobs.
+            print("\n".join(report), flush=True)
+            reports += report
     benchmark.write_result()
     seconds = {
         case: round(metrics["time"], 2) for case, metrics in benchmark.result.items()
     }
-    # Printed last so that it is in the tail of the log that Buildkite keeps.
-    for line in reports:
-        print(line)
     if report_tasks:
-        print(f"{name} runs: {seconds}")
+        print("\n".join(reports))
+        print(f"{name} runs: {seconds}", flush=True)
+        sys.stderr.flush()
+        time.sleep(20)  # let the log shipper pick the last lines up
     return seconds
 
 

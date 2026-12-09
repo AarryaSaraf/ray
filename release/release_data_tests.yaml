@@ -1855,37 +1855,32 @@
     timeout: 5400
     script: python tpch/tpch_q1.py --sf 1000 --repeat 3
 
-# Experiment only: round 8, Q22 and Q15 with read tasks of 128 MiB (the default before
-# #68811) against 512 MiB (the default since), and Q22 at 32 MiB, otherwise as the nightly
-# tests run them. Each run prints when and on which node every task ran. "fix" sizes
-# dictionary strings from their distinct count, as PR #68966 does.
-- name: "tpch_r8_{{variant}}"
+# Experiment only: round 9 on the nightly tests' own cluster (32 m5.4xlarge, 512 CPUs).
+# Q22 and Q15 with 128 MiB against 512 MiB read tasks, and with 512 MiB for every
+# table but one ("own"), to find which table's read task count costs the time.
+# Each run prints one line a stage: task count, when it ran, task seconds.
+- name: "tpch_r9n_{{variant}}"
   python: "3.11"
   group: data-tpch
   frequency: manual
   matrix:
     setup:
-      variant: [q22_mem_bin128_a]
+      variant: [q22_mem_bin128]
       query: [q22]
       disk: ["0"]
       bin: ["134217728"]
-      fix: ["0"]
+      own: ["none"]
     adjustments:
-      - with: {variant: q22_mem_bin128_b, query: q22, disk: "0", bin: "134217728", fix: "0"}
-      - with: {variant: q22_mem_bin512_a, query: q22, disk: "0", bin: "536870912", fix: "0"}
-      - with: {variant: q22_mem_bin512_b, query: q22, disk: "0", bin: "536870912", fix: "0"}
-      - with: {variant: q22_disk_bin128_a, query: q22, disk: "1", bin: "134217728", fix: "0"}
-      - with: {variant: q22_disk_bin128_b, query: q22, disk: "1", bin: "134217728", fix: "0"}
-      - with: {variant: q22_disk_bin512_a, query: q22, disk: "1", bin: "536870912", fix: "0"}
-      - with: {variant: q22_disk_bin512_b, query: q22, disk: "1", bin: "536870912", fix: "0"}
-      - with: {variant: q15_mem_bin128_a, query: q15, disk: "0", bin: "134217728", fix: "0"}
-      - with: {variant: q15_mem_bin128_b, query: q15, disk: "0", bin: "134217728", fix: "0"}
-      - with: {variant: q15_mem_bin512_a, query: q15, disk: "0", bin: "536870912", fix: "0"}
-      - with: {variant: q15_mem_bin512_b, query: q15, disk: "0", bin: "536870912", fix: "0"}
-      - with: {variant: q22_mem_bin512_fix_a, query: q22, disk: "0", bin: "536870912", fix: "1"}
-      - with: {variant: q22_mem_bin512_fix_b, query: q22, disk: "0", bin: "536870912", fix: "1"}
-      - with: {variant: q22_mem_bin32_a, query: q22, disk: "0", bin: "33554432", fix: "0"}
-      - with: {variant: q22_mem_bin32_b, query: q22, disk: "0", bin: "33554432", fix: "0"}
+      - with: {variant: q22_mem_bin512, query: q22, disk: "0", bin: "536870912", own: "none"}
+      - with: {variant: q22_disk_bin128, query: q22, disk: "1", bin: "134217728", own: "none"}
+      - with: {variant: q22_disk_bin512, query: q22, disk: "1", bin: "536870912", own: "none"}
+      - with: {variant: q15_mem_bin128, query: q15, disk: "0", bin: "134217728", own: "none"}
+      - with: {variant: q15_mem_bin512, query: q15, disk: "0", bin: "536870912", own: "none"}
+      - with: {variant: q15_mem_supplier128, query: q15, disk: "0", bin: "536870912", own: "supplier=134217728"}
+      - with: {variant: q22_mem_orders128, query: q22, disk: "0", bin: "536870912", own: "orders=134217728"}
+      - with: {variant: q22_mem_customer128, query: q22, disk: "0", bin: "536870912", own: "customer=134217728"}
+      - with: {variant: q22_disk_orders128, query: q22, disk: "1", bin: "536870912", own: "orders=134217728"}
+      - with: {variant: q22_disk_customer128, query: q22, disk: "1", bin: "536870912", own: "customer=134217728"}
 
   cluster:
     anyscale_sdk_2026: true
@@ -1894,7 +1889,43 @@
       runtime_env:
         RAY_DATA_ENABLE_DISK_SHUFFLE: "{{disk}}"
         RAY_DATA_PARQUET_BIN_PACKING_BYTES: "{{bin}}"
-        RAY_DATA_PARQUET_DISTINCT_FALLBACK: "{{fix}}"
+        TPCH_TABLE_BIN_BYTES: "{{own}}"
+        RAY_max_direct_call_object_size: "8192"
+        RAY_MAX_LIMIT_FROM_API_SERVER: "100000"
+        RAY_MAX_LIMIT_FROM_DATA_SOURCE: "100000"
+        RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
+    cluster_compute: fixed_size_all_to_all_32x_m5_compute.yaml
+
+  run:
+    timeout: 5400
+    script: python tpch/tpch_{{query}}.py --sf 1000 --repeat 3
+
+# Experiment only: round 9 on 8 m5d.4xlarge (128 CPUs), same variants as above.
+- name: "tpch_r9s_{{variant}}"
+  python: "3.11"
+  group: data-tpch
+  frequency: manual
+  matrix:
+    setup:
+      variant: [q22_disk_bin128]
+      query: [q22]
+      disk: ["1"]
+      bin: ["134217728"]
+      own: ["none"]
+    adjustments:
+      - with: {variant: q22_disk_orders128, query: q22, disk: "1", bin: "536870912", own: "orders=134217728"}
+      - with: {variant: q22_disk_customer128, query: q22, disk: "1", bin: "536870912", own: "customer=134217728"}
+      - with: {variant: q15_mem_supplier128, query: q15, disk: "0", bin: "536870912", own: "supplier=134217728"}
+      - with: {variant: q15_mem_lineitem128, query: q15, disk: "0", bin: "536870912", own: "lineitem=134217728"}
+
+  cluster:
+    anyscale_sdk_2026: true
+    byod:
+      python_depset: torch_cu128_data_joins_py3.11.lock
+      runtime_env:
+        RAY_DATA_ENABLE_DISK_SHUFFLE: "{{disk}}"
+        RAY_DATA_PARQUET_BIN_PACKING_BYTES: "{{bin}}"
+        TPCH_TABLE_BIN_BYTES: "{{own}}"
         RAY_max_direct_call_object_size: "8192"
         RAY_MAX_LIMIT_FROM_API_SERVER: "100000"
         RAY_MAX_LIMIT_FROM_DATA_SOURCE: "100000"
