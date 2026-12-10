@@ -1855,6 +1855,57 @@
     timeout: 5400
     script: python tpch/tpch_q1.py --sf 1000 --repeat 3
 
+# Experiment only: round 11. Q22 on the nightly tests' cluster with the shuffle map's
+# input batch (RAY_DATA_SHUFFLE_INPUT_BATCH_BYTES, default 1 GiB) made smaller. The map
+# operator buffers its input a node and starts one task a node; with 512 MiB read tasks
+# that is 23 tasks, or 22 with one twice as large when two read tasks share a node.
+# "b256" / "b128" / "b0" = 256 MiB, 128 MiB, no batching; "base" = default.
+- name: "tpch_r11_{{variant}}"
+  python: "3.11"
+  group: data-tpch
+  frequency: manual
+  matrix:
+    setup:
+      variant: [fused512_base_a]
+      bin: ["536870912"]
+      split: ["0"]
+      batch: ["1073741824"]
+    adjustments:
+      - with: {variant: fused512_base_b, bin: "536870912", split: "0", batch: "1073741824"}
+      - with: {variant: fused512_b256_a, bin: "536870912", split: "0", batch: "268435456"}
+      - with: {variant: fused512_b256_b, bin: "536870912", split: "0", batch: "268435456"}
+      - with: {variant: fused512_b256_c, bin: "536870912", split: "0", batch: "268435456"}
+      - with: {variant: fused512_b128_a, bin: "536870912", split: "0", batch: "134217728"}
+      - with: {variant: fused512_b128_b, bin: "536870912", split: "0", batch: "134217728"}
+      - with: {variant: fused512_b128_c, bin: "536870912", split: "0", batch: "134217728"}
+      - with: {variant: fused512_b0_a, bin: "536870912", split: "0", batch: "0"}
+      - with: {variant: fused512_b0_b, bin: "536870912", split: "0", batch: "0"}
+      - with: {variant: split512_b256_a, bin: "536870912", split: "1", batch: "268435456"}
+      - with: {variant: split512_b256_b, bin: "536870912", split: "1", batch: "268435456"}
+      - with: {variant: split512_b128_a, bin: "536870912", split: "1", batch: "134217728"}
+      - with: {variant: split512_b128_b, bin: "536870912", split: "1", batch: "134217728"}
+      - with: {variant: fused128_b128_a, bin: "134217728", split: "0", batch: "134217728"}
+      - with: {variant: fused128_b128_b, bin: "134217728", split: "0", batch: "134217728"}
+
+  cluster:
+    anyscale_sdk_2026: true
+    byod:
+      python_depset: torch_cu128_data_joins_py3.11.lock
+      runtime_env:
+        RAY_DATA_ENABLE_DISK_SHUFFLE: "0"
+        RAY_DATA_PARQUET_BIN_PACKING_BYTES: "{{bin}}"
+        RAY_DATA_NO_READ_FUSION: "{{split}}"
+        RAY_DATA_SHUFFLE_INPUT_BATCH_BYTES: "{{batch}}"
+        RAY_max_direct_call_object_size: "8192"
+        RAY_MAX_LIMIT_FROM_API_SERVER: "100000"
+        RAY_MAX_LIMIT_FROM_DATA_SOURCE: "100000"
+        RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
+    cluster_compute: fixed_size_all_to_all_32x_m5_compute.yaml
+
+  run:
+    timeout: 5400
+    script: python tpch/tpch_q22.py --sf 1000 --repeat 3
+
 # Experiment only: round 10, Q22 on the nightly tests' own cluster (32 m5.4xlarge).
 # "split" keeps the read its own operator (RAY_DATA_NO_READ_FUSION=1), so Project and
 # Filter run as separate tasks; "fused" is the default plan. 128 MiB against 512 MiB
