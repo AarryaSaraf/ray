@@ -1,5 +1,6 @@
 import itertools
 import logging
+import os
 from typing import Any, Dict, List, Optional, Union
 
 from ray.data._internal.compute import (
@@ -40,6 +41,7 @@ from ray.data._internal.logical.operators import (
     AbstractUDFMap,
     MapBatches,
     RandomShuffle,
+    ReadFiles,
     Repartition,
     StreamingRepartition,
     Write,
@@ -332,6 +334,13 @@ class FuseOperators(Rule):
 
         down_logical_op = self._op_map[down_op]
         up_logical_op = self._op_map[up_op]
+
+        # Experiment only: keep a file read its own operator, nothing fused into it.
+        if (
+            isinstance(up_logical_op, ReadFiles)
+            and os.environ.get("RAY_DATA_NO_READ_FUSION") == "1"
+        ):
+            return False
 
         # An AllToAllOperator that already absorbed a map must not absorb another.
         # Map fusion runs first and collapses every fusable map chain, so a

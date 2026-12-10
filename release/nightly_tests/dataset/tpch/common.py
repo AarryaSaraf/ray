@@ -143,6 +143,11 @@ def load_table(
     return ds
 
 
+# Disk shuffle starts hundreds of differently named helper tasks; their lines pushed
+# the read lines out of the part of the log that Buildkite keeps.
+NOISY_TASK_NAMES = ("shuffle_file_server", "ShuffleFileServer", "_cleanup_shuffle_dir")
+
+
 def task_report(case: str, started: float, returned: float) -> list:
     """Lines saying when and on which nodes each operator's tasks of one run ran."""
     from ray.util.state import list_tasks
@@ -166,12 +171,16 @@ def task_report(case: str, started: float, returned: float) -> list:
         key=lambda node_id: (node_id != driver_node, node_id),
     )
     node_names = {node_id: f"n{i}" for i, node_id in enumerate(node_ids)}
-    groups = {}
+    groups, in_run = {}, []
     for task in tasks:
         created = task.creation_time_ms
         if created is None or not started <= created / 1000 <= returned:
             continue
-        groups.setdefault(task.name or task.func_or_class_name, []).append(task)
+        in_run.append(task)
+        name = task.name or task.func_or_class_name or ""
+        if any(part in name for part in NOISY_TASK_NAMES):
+            continue
+        groups.setdefault(name, []).append(task)
     lines = [
         f"stage {case}: {len(tasks)} task records fetched (limit {limit}), "
         f"{sum(map(len, groups.values()))} created in this run of "
@@ -215,7 +224,43 @@ def task_report(case: str, started: float, returned: float) -> list:
             f"{min(created):.1f}-{max(created):.1f} | ended "
             f"{spread([r[1] for r in ran])} | ran {spread([r[1] - r[0] for r in ran])} | "
             f"task seconds {sum(r[1] - r[0] for r in ran):.0f} | most at once {most} | "
-            f"nodes used {len(per_node)}"
+            f"nodes used {len(per_node)} | waited {spread([r[0] - r[2] for r in ran])}"
+        )
+    return lines + listing_report(case, started, in_run)
+
+
+def listing_report(case: str, started: float, tasks: list) -> list:
+    """One line a ListFiles task: its own times and those of the footer reads it started."""
+
+    def at(ms):
+        return "none" if not ms else f"{ms / 1000 - started:.2f}"
+
+    def name_of(task):
+        return task.name or task.func_or_class_name or ""
+
+    children = {}
+    for task in tasks:
+        children.setdefault(task.parent_task_id, []).append(task)
+    listings = sorted(
+        (task for task in tasks if name_of(task).startswith("ListFiles")),
+        key=lambda task: task.creation_time_ms,
+    )
+    lines = []
+    for number, listing in enumerate(listings, 1):
+        own = children.get(listing.task_id, [])
+        actors = [t for t in own if "__init__" in name_of(t)]
+        calls = [t for t in own if "read_footers" in name_of(t)]
+        ready = [t.end_time_ms for t in actors if t.end_time_ms]
+        called = [t.creation_time_ms for t in calls]
+        back = sorted(t.end_time_ms for t in calls if t.end_time_ms)
+        lines.append(
+            f"listing {case} | {number} | created {at(listing.creation_time_ms)} | "
+            f"started {at(listing.start_time_ms)} | ended {at(listing.end_time_ms)} | "
+            f"{len(actors)} footer actors ready {at(min(ready, default=0))}-"
+            f"{at(max(ready, default=0))} | {len(calls)} footer calls, first sent "
+            f"{at(min(called, default=0))}, last sent {at(max(called, default=0))}, "
+            f"first back {at(back[0] if back else 0)}, last back "
+            f"{at(back[-1] if back else 0)}"
         )
     return lines
 
