@@ -1878,6 +1878,132 @@
     timeout: 5400
     script: python tpch/tpch_q1.py --sf 1000 --repeat 3
 
+# Experiment only: round 14, every TPC-H query with the read task sizing alternating
+# between runs of one job: "base" is 512 MiB tasks, "fit" is the listing's bytes over
+# the cluster's CPUs, no less than 128 MiB and no more than 512 MiB. One cold run and
+# six warm runs a job; job "a" starts with base, job "b" with fit. "multi" is the
+# nightly tests' cluster at scale factor 1000, "single" one m5.4xlarge at 100.
+- name: "tpch_r14_{{variant}}"
+  python: "3.11"
+  group: data-tpch
+  frequency: manual
+  matrix:
+    setup:
+      variant: [multi_q1_a]
+      query: [q1]
+      first: [base]
+      compute: [fixed_size_all_to_all_32x_m5_compute.yaml]
+      sf: ["1000"]
+    adjustments:
+      - with: {variant: multi_q1_b, query: q1, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q2_a, query: q2, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q2_b, query: q2, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q3_a, query: q3, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q3_b, query: q3, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q4_a, query: q4, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q4_b, query: q4, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q5_a, query: q5, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q5_b, query: q5, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q6_a, query: q6, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q6_b, query: q6, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q7_a, query: q7, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q7_b, query: q7, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q8_a, query: q8, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q8_b, query: q8, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q9_a, query: q9, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q9_b, query: q9, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q10_a, query: q10, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q10_b, query: q10, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q11_a, query: q11, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q11_b, query: q11, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q12_a, query: q12, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q12_b, query: q12, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q13_a, query: q13, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q13_b, query: q13, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q14_a, query: q14, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q14_b, query: q14, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q15_a, query: q15, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q15_b, query: q15, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q16_a, query: q16, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q16_b, query: q16, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q17_a, query: q17, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q17_b, query: q17, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q18_a, query: q18, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q18_b, query: q18, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q19_a, query: q19, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q19_b, query: q19, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q20_a, query: q20, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q20_b, query: q20, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q21_a, query: q21, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q21_b, query: q21, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q22_a, query: q22, first: base, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: multi_q22_b, query: q22, first: fit, compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: single_q1_a, query: q1, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q1_b, query: q1, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q2_a, query: q2, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q2_b, query: q2, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q3_a, query: q3, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q3_b, query: q3, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q4_a, query: q4, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q4_b, query: q4, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q5_a, query: q5, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q5_b, query: q5, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q6_a, query: q6, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q6_b, query: q6, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q7_a, query: q7, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q7_b, query: q7, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q8_a, query: q8, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q8_b, query: q8, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q9_a, query: q9, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q9_b, query: q9, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q10_a, query: q10, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q10_b, query: q10, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q11_a, query: q11, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q11_b, query: q11, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q12_a, query: q12, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q12_b, query: q12, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q13_a, query: q13, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q13_b, query: q13, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q14_a, query: q14, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q14_b, query: q14, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q15_a, query: q15, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q15_b, query: q15, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q16_a, query: q16, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q16_b, query: q16, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q17_a, query: q17, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q17_b, query: q17, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q18_a, query: q18, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q18_b, query: q18, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q19_a, query: q19, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q19_b, query: q19, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q20_a, query: q20, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q20_b, query: q20, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q21_a, query: q21, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q21_b, query: q21, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q22_a, query: q22, first: base, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q22_b, query: q22, first: fit, compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+
+  cluster:
+    anyscale_sdk_2026: true
+    byod:
+      python_depset: torch_cu128_data_joins_py3.11.lock
+      runtime_env:
+        RAY_DATA_ENABLE_DISK_SHUFFLE: "0"
+        TPCH_ALTERNATE_FIT_FIRST: "{{first}}"
+        TPCH_REPEAT: "7"
+        TPCH_TIME_BUDGET_S: "2700"
+        TPCH_REPORT_TASKS: "1"
+        TPCH_MAX_SCHED_LOOP_S: "60"
+        RAY_max_direct_call_object_size: "8192"
+        RAY_MAX_LIMIT_FROM_API_SERVER: "100000"
+        RAY_MAX_LIMIT_FROM_DATA_SOURCE: "100000"
+        RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
+    cluster_compute: "{{compute}}"
+
+  run:
+    timeout: 10800
+    script: python tpch/tpch_{{query}}.py --sf {{sf}}
+
 # Experiment only: round 13, two ways to give a read more, smaller tasks while it has
 # fewer tasks than the cluster has CPUs. "small" = the first (CPUs) read tasks are packed
 # to the small size, later ones to 512 MiB. "fit" = every task is packed to

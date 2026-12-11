@@ -265,6 +265,9 @@ def listing_report(case: str, started: float, tasks: list) -> list:
     return lines
 
 
+_OTHER_SIZING = {"base": "fit", "fit": "base"}
+
+
 def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1, report_tasks=False):
     # This limit is ~2x the worst p90 observed in Ray 2.59.
     #
@@ -273,12 +276,36 @@ def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1, report_tasks=Fa
     benchmark = Benchmark(
         max_sched_loop_duration_s=float(os.environ.get("TPCH_MAX_SCHED_LOOP_S", 2))
     )
-    reports = []
+    # Experiment only (round 14): TPCH_REPEAT overrides the run count,
+    # TPCH_TIME_BUDGET_S stops starting runs once it has passed, and
+    # TPCH_ALTERNATE_FIT_FIRST ("base" or "fit") alternates the read task sizing
+    # between runs, starting with the named one: "fit" sizes read tasks to the
+    # listing's bytes over the cluster's CPUs, no less than 128 MiB.
+    repeat = int(os.environ.get("TPCH_REPEAT", repeat))
+    time_budget_s = float(os.environ.get("TPCH_TIME_BUDGET_S", "inf"))
+    first_sizing = os.environ.get("TPCH_ALTERNATE_FIT_FIRST")
+    report_tasks = report_tasks or os.environ.get("TPCH_REPORT_TASKS") == "1"
+    benchmark_started = time.time()
+    reports, run_lines = [], []
     for run in range(repeat):  # the first run is cold, the rest warm
+        if run and time.time() - benchmark_started > time_budget_s:
+            print(f"r14stop {name} before run {run}: time budget passed", flush=True)
+            break
+        sizing = "default"
+        if first_sizing:
+            sizing = first_sizing if run % 2 == 0 else _OTHER_SIZING[first_sizing]
+            os.environ["RAY_DATA_PARQUET_BIN_PACKING_FIT_MIN_BYTES"] = (
+                str(128 * 1024 * 1024) if sizing == "fit" else "0"
+            )
         case = name if run == 0 else f"{name}_warm{run}"
         started = time.time()
         benchmark.run_fn(case, benchmark_fn)
         returned = time.time()
+        run_seconds = benchmark.result.get(case, {}).get("time", returned - started)
+        run_lines.append(
+            f"r14run {name} run={run} sizing={sizing} seconds={run_seconds:.2f}"
+        )
+        print(run_lines[-1], flush=True)
         if report_tasks:
             try:
                 report = task_report(case, started, returned)
@@ -289,6 +316,7 @@ def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1, report_tasks=Fa
             print("\n".join(report), flush=True)
             reports += report
     benchmark.write_result()
+    print("\n".join(run_lines), flush=True)
     seconds = {
         case: round(metrics["time"], 2) for case, metrics in benchmark.result.items()
     }
