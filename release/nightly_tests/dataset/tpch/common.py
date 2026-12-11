@@ -269,7 +269,10 @@ def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1, report_tasks=Fa
     # This limit is ~2x the worst p90 observed in Ray 2.59.
     #
     # TODO: Ratchet it down as shuffle scalability improves.
-    benchmark = Benchmark(max_sched_loop_duration_s=2)
+    # Experiment only: TPCH_MAX_SCHED_LOOP_S lifts the limit so a slow run still reports.
+    benchmark = Benchmark(
+        max_sched_loop_duration_s=float(os.environ.get("TPCH_MAX_SCHED_LOOP_S", 2))
+    )
     reports = []
     for run in range(repeat):  # the first run is cold, the rest warm
         case = name if run == 0 else f"{name}_warm{run}"

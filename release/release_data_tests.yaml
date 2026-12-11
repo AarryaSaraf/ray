@@ -1902,6 +1902,7 @@
       runtime_env:
         RAY_DATA_ENABLE_DISK_SHUFFLE: "0"
         RAY_DATA_USE_DATASOURCE_V2: "{{v2}}"
+        TPCH_MAX_SCHED_LOOP_S: "60"
         RAY_max_direct_call_object_size: "8192"
         RAY_MAX_LIMIT_FROM_API_SERVER: "100000"
         RAY_MAX_LIMIT_FROM_DATA_SOURCE: "100000"
