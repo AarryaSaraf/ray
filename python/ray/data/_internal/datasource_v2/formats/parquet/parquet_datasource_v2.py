@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Union
 import pyarrow as pa
 from typing_extensions import override
 
-from ray._common.utils import env_bool, env_integer
+from ray._common.utils import env_bool, env_float, env_integer
 from ray.data._internal.datasource_v2.common.partitioning_utils import (
     resolve_partitioning,
 )
@@ -544,17 +544,38 @@ def make_row_group_bin_packer(
         isinstance(shuffle, FileShuffleConfig) and shuffle.small_chunks_shuffle
     )
     isolate_heavy_files = not row_group_shuffle
+    # Experiment only: two ways to make more, smaller read tasks while a read has
+    # fewer tasks than the cluster has CPUs. Sizes in bytes; 0 leaves a way off.
+    #   small first: the first (per-CPU factor x CPUs) tasks get the small size.
+    #   fit: every task gets listing bytes / (per-CPU factor x CPUs), no less than
+    #   the minimum and no more than the usual size.
+    small_bin_bytes = env_integer("RAY_DATA_PARQUET_BIN_PACKING_SMALL_BYTES", 0)
+    fit_min_bin_bytes = env_integer("RAY_DATA_PARQUET_BIN_PACKING_FIT_MIN_BYTES", 0)
+    bins_per_cpu = env_float("RAY_DATA_PARQUET_BIN_PACKING_BINS_PER_CPU", 1.0)
+    num_cpu_bins = 0
+    if small_bin_bytes or fit_min_bin_bytes:
+        import ray
+
+        num_cpu_bins = max(1, int(bins_per_cpu * ray.cluster_resources().get("CPU", 1)))
     logger.debug(
         "OnlineBinPacker(max_bin_bytes=%d, max_shared_open_bins=%d, "
-        "split_coalesced=%s, isolate_heavy_files=%s)",
+        "split_coalesced=%s, isolate_heavy_files=%s, small_bin_bytes=%d, "
+        "fit_min_bin_bytes=%d, num_cpu_bins=%d)",
         max_bin_bytes,
         max_shared_open_bins,
         split_coalesced,
         isolate_heavy_files,
+        small_bin_bytes,
+        fit_min_bin_bytes,
+        num_cpu_bins,
     )
     return OnlineBinPacker(
         max_bin_bytes=max_bin_bytes,
         max_shared_open_bins=max_shared_open_bins,
         split_coalesced=split_coalesced,
         isolate_heavy_files=isolate_heavy_files,
+        small_bin_bytes=small_bin_bytes or None,
+        num_small_bins=num_cpu_bins,
+        fit_num_bins=num_cpu_bins if fit_min_bin_bytes else None,
+        min_bin_bytes=max(1, fit_min_bin_bytes),
     )

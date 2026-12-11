@@ -1878,6 +1878,75 @@
     timeout: 5400
     script: python tpch/tpch_q1.py --sf 1000 --repeat 3
 
+# Experiment only: round 13, two ways to give a read more, smaller tasks while it has
+# fewer tasks than the cluster has CPUs. "small" = the first (CPUs) read tasks are packed
+# to the small size, later ones to 512 MiB. "fit" = every task is packed to
+# listing bytes / (percpu x CPUs), no less than fitmin and no more than 512 MiB.
+# Q22 (small tables) and Q1 (lineitem) on the nightly tests' cluster, in-memory shuffle.
+- name: "tpch_r13_{{variant}}"
+  python: "3.11"
+  group: data-tpch
+  frequency: manual
+  matrix:
+    setup:
+      variant: [q22_base512_a]
+      query: [q22]
+      bin: ["536870912"]
+      small: ["0"]
+      fitmin: ["0"]
+      percpu: ["1.0"]
+    adjustments:
+      - with: {variant: q22_base512_b, query: q22, bin: "536870912", small: "0", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q22_fit_min16_a, query: q22, bin: "536870912", small: "0", fitmin: "16777216", percpu: "1.0"}
+      - with: {variant: q22_fit_min16_b, query: q22, bin: "536870912", small: "0", fitmin: "16777216", percpu: "1.0"}
+      - with: {variant: q22_fit_min32_a, query: q22, bin: "536870912", small: "0", fitmin: "33554432", percpu: "1.0"}
+      - with: {variant: q22_fit_min32_b, query: q22, bin: "536870912", small: "0", fitmin: "33554432", percpu: "1.0"}
+      - with: {variant: q22_fit_min64_a, query: q22, bin: "536870912", small: "0", fitmin: "67108864", percpu: "1.0"}
+      - with: {variant: q22_fit_min64_b, query: q22, bin: "536870912", small: "0", fitmin: "67108864", percpu: "1.0"}
+      - with: {variant: q22_fit_min128_a, query: q22, bin: "536870912", small: "0", fitmin: "134217728", percpu: "1.0"}
+      - with: {variant: q22_fit_min128_b, query: q22, bin: "536870912", small: "0", fitmin: "134217728", percpu: "1.0"}
+      - with: {variant: q22_fitquarter_min16_a, query: q22, bin: "536870912", small: "0", fitmin: "16777216", percpu: "0.25"}
+      - with: {variant: q22_fitquarter_min16_b, query: q22, bin: "536870912", small: "0", fitmin: "16777216", percpu: "0.25"}
+      - with: {variant: q22_small64_a, query: q22, bin: "536870912", small: "67108864", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q22_small64_b, query: q22, bin: "536870912", small: "67108864", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q22_small128_a, query: q22, bin: "536870912", small: "134217728", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q22_small128_b, query: q22, bin: "536870912", small: "134217728", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q1_base512_a, query: q1, bin: "536870912", small: "0", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q1_base512_b, query: q1, bin: "536870912", small: "0", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q1_fixed128_a, query: q1, bin: "134217728", small: "0", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q1_fixed128_b, query: q1, bin: "134217728", small: "0", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q1_small64_a, query: q1, bin: "536870912", small: "67108864", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q1_small64_b, query: q1, bin: "536870912", small: "67108864", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q1_small128_a, query: q1, bin: "536870912", small: "134217728", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q1_small128_b, query: q1, bin: "536870912", small: "134217728", fitmin: "0", percpu: "1.0"}
+      - with: {variant: q1_fit_min32_a, query: q1, bin: "536870912", small: "0", fitmin: "33554432", percpu: "1.0"}
+      - with: {variant: q1_fit_min32_b, query: q1, bin: "536870912", small: "0", fitmin: "33554432", percpu: "1.0"}
+      - with: {variant: q1_fitdouble_min32_a, query: q1, bin: "536870912", small: "0", fitmin: "33554432", percpu: "2.0"}
+      - with: {variant: q1_fitdouble_min32_b, query: q1, bin: "536870912", small: "0", fitmin: "33554432", percpu: "2.0"}
+      - with: {variant: q1_fithalf_min32_a, query: q1, bin: "536870912", small: "0", fitmin: "33554432", percpu: "0.5"}
+      - with: {variant: q1_fithalf_min32_b, query: q1, bin: "536870912", small: "0", fitmin: "33554432", percpu: "0.5"}
+
+  cluster:
+    anyscale_sdk_2026: true
+    byod:
+      python_depset: torch_cu128_data_joins_py3.11.lock
+      runtime_env:
+        RAY_DATA_ENABLE_DISK_SHUFFLE: "0"
+        RAY_DATA_PARQUET_BIN_PACKING_BYTES: "{{bin}}"
+        RAY_DATA_PARQUET_BIN_PACKING_SMALL_BYTES: "{{small}}"
+        RAY_DATA_PARQUET_BIN_PACKING_FIT_MIN_BYTES: "{{fitmin}}"
+        RAY_DATA_PARQUET_BIN_PACKING_BINS_PER_CPU: "{{percpu}}"
+        TPCH_MAX_SCHED_LOOP_S: "60"
+        RAY_max_direct_call_object_size: "8192"
+        RAY_MAX_LIMIT_FROM_API_SERVER: "100000"
+        RAY_MAX_LIMIT_FROM_DATA_SOURCE: "100000"
+        RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
+    cluster_compute: fixed_size_all_to_all_32x_m5_compute.yaml
+
+  run:
+    timeout: 5400
+    script: python tpch/tpch_{{query}}.py --sf 1000 --repeat 3
+
 # Experiment only: round 12, Q22 with the old Parquet reader (RAY_DATA_USE_DATASOURCE_V2=0)
 # against the new one, nothing else changed. In-memory shuffle on the nightly tests' cluster.
 - name: "tpch_r12_{{variant}}"

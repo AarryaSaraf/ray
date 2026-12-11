@@ -84,7 +84,9 @@ def main(args):
     except ImportError:
         polars_version = "not installed"
 
-    seconds = run_tpch_benchmark("tpch_q1", benchmark_fn, repeat=args.repeat)
+    seconds = run_tpch_benchmark(
+        "tpch_q1", benchmark_fn, repeat=args.repeat, report_tasks=True
+    )
     # No stats() print: it would push the listing's lines out of the log tail.
     print(f"timeline query started at unix {clock['started']:.2f}")
     try:

@@ -5,7 +5,7 @@ import logging
 import math
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from typing import Deque, Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Deque, Dict, Iterator, List, Optional, Tuple
 
 import pyarrow as pa
 
@@ -59,6 +59,8 @@ class Bin:
 
 @dataclass
 class _OpenBin:
+    # This bin's budget, set when it is opened: bins of one packer can differ.
+    cap: int
     items: List[BinItem] = field(default_factory=list)
     used_bytes: int = 0
 
@@ -132,7 +134,7 @@ def _subitem(item: BinItem, prefix_sums: List[int], start: int, end: int) -> Bin
 
 
 def _best_open_bin(
-    bins: List[_OpenBin], prefix_sums: List[int], start: int, cap: int
+    bins: List[_OpenBin], prefix_sums: List[int], start: int
 ) -> Tuple[Optional[_OpenBin], int]:
     # Among open bins, the one that swallows the largest prefix of units[start:]
     # with the least leftover space (best fit). Returns (bin, end); (None, start)
@@ -140,7 +142,7 @@ def _best_open_bin(
     best: Optional[_OpenBin] = None
     best_end, best_gap = start, 0
     for bin in bins:
-        room = cap - bin.used_bytes
+        room = bin.cap - bin.used_bytes
         end = _largest_prefix_fit(prefix_sums, start, room)
         if end > start:
             gap = room - (prefix_sums[end] - prefix_sums[start])
@@ -158,8 +160,9 @@ class _BinPool:
     Sealed bins go straight into the packer's output deque.
     """
 
-    def __init__(self, cap: int, output: Deque[Bin]):
-        self._cap = cap
+    def __init__(self, new_bin_cap: Callable[[], int], output: Deque[Bin]):
+        # Called once for every bin opened; returns that bin's budget.
+        self._new_bin_cap = new_bin_cap
         self._output = output
 
     def acquire(self, prefix_sums: List[int], start: int) -> Tuple[_OpenBin, int]:
@@ -182,8 +185,10 @@ class _BinPool:
 class _SharedBinPool(_BinPool):
     """LIGHT files -> a pool of open bins holding chunks from mixed files."""
 
-    def __init__(self, cap: int, output: Deque[Bin], max_open_bins: int):
-        super().__init__(cap, output)
+    def __init__(
+        self, new_bin_cap: Callable[[], int], output: Deque[Bin], max_open_bins: int
+    ):
+        super().__init__(new_bin_cap, output)
         self._max_open_bins = max_open_bins
         self._bins: List[_OpenBin] = []
 
@@ -192,9 +197,7 @@ class _SharedBinPool(_BinPool):
         # Returns False when it fits nowhere, leaving the caller to fall back to
         # the best-fit-per-unit walk.
         total = item.size_bytes
-        target = next(
-            (b for b in self._bins if b.used_bytes + total <= self._cap), None
-        )
+        target = next((b for b in self._bins if b.used_bytes + total <= b.cap), None)
         if target is None:
             return False
         target.add(item)
@@ -205,10 +208,10 @@ class _SharedBinPool(_BinPool):
         # Best fit: the open bin that swallows the largest prefix of the remaining
         # units with the least leftover space. Open a fresh bin only when no open
         # bin can take even one unit.
-        target, end = _best_open_bin(self._bins, prefix_sums, start, self._cap)
+        target, end = _best_open_bin(self._bins, prefix_sums, start)
         if target is None:
             target = self._open_bin()
-            end = _fit_at_least_one(prefix_sums, start, self._cap)
+            end = _fit_at_least_one(prefix_sums, start, target.cap)
         return target, end
 
     def after_add(self, bin_: _OpenBin) -> None:
@@ -216,7 +219,7 @@ class _SharedBinPool(_BinPool):
         # ``_best_open_bin`` gives it end == start and ``try_whole`` fails its
         # ``used_bytes + total <= cap`` test. Leaving it in the pool just burns one
         # of the ``_max_open_bins`` slots, so seal and evict it.
-        if bin_.used_bytes >= self._cap:
+        if bin_.used_bytes >= bin_.cap:
             self._bins.remove(bin_)
             self._seal(bin_)
 
@@ -231,7 +234,7 @@ class _SharedBinPool(_BinPool):
             fullest = max(self._bins, key=lambda b: b.used_bytes)
             self._bins.remove(fullest)
             self._seal(fullest)
-        bin_ = _OpenBin()
+        bin_ = _OpenBin(self._new_bin_cap())
         self._bins.append(bin_)
         return bin_
 
@@ -244,8 +247,8 @@ class _SingleFileBinPool(_BinPool):
     lazily, so "sealed a full bin" and "no heavy file yet" are the same state.
     """
 
-    def __init__(self, cap: int, output: Deque[Bin]):
-        super().__init__(cap, output)
+    def __init__(self, new_bin_cap: Callable[[], int], output: Deque[Bin]):
+        super().__init__(new_bin_cap, output)
         self._path: Optional[str] = None
         self._bin: Optional[_OpenBin] = None
 
@@ -257,19 +260,21 @@ class _SingleFileBinPool(_BinPool):
 
     def acquire(self, prefix_sums: List[int], start: int) -> Tuple[_OpenBin, int]:
         if self._bin is None:
-            self._bin = _OpenBin()
-        end = _largest_prefix_fit(prefix_sums, start, self._cap - self._bin.used_bytes)
+            self._bin = _OpenBin(self._new_bin_cap())
+        end = _largest_prefix_fit(
+            prefix_sums, start, self._bin.cap - self._bin.used_bytes
+        )
         if end == start:  # nothing fits the open bin
             if self._bin.items:  # seal it and retry on a fresh bin
                 self._seal(self._bin)
-                self._bin = _OpenBin()
-            end = _fit_at_least_one(prefix_sums, start, self._cap)
+                self._bin = _OpenBin(self._new_bin_cap())
+            end = _fit_at_least_one(prefix_sums, start, self._bin.cap)
         return self._bin, end
 
     def after_add(self, bin_: _OpenBin) -> None:
         # Seal a full bin right away so it can be scheduled early; ``acquire``
         # opens the next one only if more units follow.
-        if bin_.used_bytes >= self._cap:
+        if bin_.used_bytes >= bin_.cap:
             self._seal(bin_)
             self._bin = None
 
@@ -390,9 +395,26 @@ class OnlineBinPacker(FilePartitioner):
         split_coalesced: bool = False,
         isolate_heavy_files: bool = True,
         requires_global_input: bool = True,
+        small_bin_bytes: Optional[int] = None,
+        num_small_bins: int = 0,
+        fit_num_bins: Optional[int] = None,
+        min_bin_bytes: int = 1,
     ):
         # ``max_bin_bytes`` doubles as the "file turns heavy" isolate threshold.
         self._cap = max_bin_bytes
+        # Experiment only, "small first": the first ``num_small_bins`` bins opened
+        # get ``small_bin_bytes``, every later one ``max_bin_bytes``.
+        self._small_bin_bytes = small_bin_bytes or 0
+        self._num_small_bins = num_small_bins if small_bin_bytes else 0
+        self._bins_opened = 0
+        # Experiment only, "fit": one budget for the whole listing, its bytes
+        # divided by ``fit_num_bins``, kept within [min_bin_bytes, max_bin_bytes].
+        # Rows are held back until the listing ends or has shown enough bytes
+        # for the budget to be ``max_bin_bytes`` whatever follows.
+        self._fit_num_bins = fit_num_bins or 0
+        self._min_bin_bytes = min_bin_bytes
+        self._held_items: Optional[List[BinItem]] = [] if fit_num_bins else None
+        self._held_bytes = 0
         # Whether the planner must feed every listing row to one instance
         # (global packing) or may run one instance per listing shard.
         self._requires_global_input = requires_global_input
@@ -411,9 +433,38 @@ class OnlineBinPacker(FilePartitioner):
         self._seen_bytes_by_path: dict = {}  # running w(f) per file
         self._output: Deque[Bin] = deque()  # sealed bins awaiting drain
         self._shared = _SharedBinPool(
-            self._cap, self._output, max_shared_open_bins
+            self._open_bin_cap, self._output, max_shared_open_bins
         )  # non-isolated bins (mixed files)
-        self._heavy = _SingleFileBinPool(self._cap, self._output)
+        self._heavy = _SingleFileBinPool(self._open_bin_cap, self._output)
+
+    def _next_bin_cap(self) -> int:
+        # The budget of the next bin to be opened.
+        if self._bins_opened < self._num_small_bins:
+            return self._small_bin_bytes
+        return self._cap
+
+    def _open_bin_cap(self) -> int:
+        cap = self._next_bin_cap()
+        self._bins_opened += 1
+        return cap
+
+    def _release_held_items(self) -> None:
+        # Settle the "fit" budget from the bytes seen so far and place what was held.
+        held = self._held_items
+        assert held is not None and self._fit_num_bins
+        self._cap = min(
+            self._cap,
+            max(self._min_bin_bytes, math.ceil(self._held_bytes / self._fit_num_bins)),
+        )
+        self._held_items = None
+        logger.info(
+            "OnlineBinPacker fit: %d bytes held, %d bins wanted, bin budget %d",
+            self._held_bytes,
+            self._fit_num_bins,
+            self._cap,
+        )
+        for item in held:
+            self._place(item)
 
     @property
     def requires_global_input(self) -> bool:
@@ -423,7 +474,13 @@ class OnlineBinPacker(FilePartitioner):
 
     def add_input(self, input_manifest: FileManifest) -> None:
         for item in _bin_items(input_manifest):
-            self._place(item)
+            if self._held_items is None:
+                self._place(item)
+                continue
+            self._held_items.append(item)
+            self._held_bytes += item.size_bytes
+            if self._held_bytes >= self._fit_num_bins * self._cap:
+                self._release_held_items()
 
     def _units(self, item: BinItem) -> List[int]:
         # The boundaries an item may be cut between, as unit sizes. A splittable
@@ -439,18 +496,21 @@ class OnlineBinPacker(FilePartitioner):
         if item.run is None and item.file.size is None:
             # A whole file of unknown size can't be budgeted against the
             # others, so it gets its own bin, one read task per file.
+            self._bins_opened += 1
             self._output.append(Bin((item,), 0))
             return
         item_bytes = item.size_bytes
         seen_bytes = self._seen_bytes_by_path.get(item.file.path, 0)
         self._seen_bytes_by_path[item.file.path] = seen_bytes + item_bytes
+        cap = self._next_bin_cap()
 
-        if item_bytes > self._cap and len(self._units(item)) == 1:
+        if item_bytes > cap and len(self._units(item)) == 1:
             # Relaxation: an indivisible chunk bigger than a whole bin gets its own
             # bin. A splittable oversized run instead falls through and is cut into
             # bin-sized pieces by the placers.
+            self._bins_opened += 1
             self._output.append(Bin((item,), item_bytes))
-        elif seen_bytes < self._cap or not self._isolate_heavy_files:
+        elif seen_bytes < cap or not self._isolate_heavy_files:
             # Prefer keeping a light item whole; fall back to splitting it across
             # the shared bins. This also lets a first, splittable oversized
             # coalesced run fill residual shared-bin space. (With splitting off
@@ -501,6 +561,8 @@ class OnlineBinPacker(FilePartitioner):
     def finalize(self) -> None:
         # Flush everything still open, heavy bins first so they drain ahead of the
         # shared ones.
+        if self._held_items is not None:
+            self._release_held_items()
         self._heavy.flush()
         self._shared.flush()
 
