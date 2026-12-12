@@ -398,6 +398,7 @@ class OnlineBinPacker(FilePartitioner):
         small_bin_bytes: Optional[int] = None,
         num_small_bins: int = 0,
         fit_num_bins: Optional[int] = None,
+        grow_num_bins: Optional[int] = None,
         min_bin_bytes: int = 1,
     ):
         # ``max_bin_bytes`` doubles as the "file turns heavy" isolate threshold.
@@ -415,6 +416,11 @@ class OnlineBinPacker(FilePartitioner):
         self._min_bin_bytes = min_bin_bytes
         self._held_items: Optional[List[BinItem]] = [] if fit_num_bins else None
         self._held_bytes = 0
+        # Experiment only, "grow": a bin opened once the listing has shown B bytes
+        # gets B / ``grow_num_bins``, kept within [min_bin_bytes, max_bin_bytes].
+        # Nothing is held back, so a read's tasks start small and later ones grow.
+        self._grow_num_bins = grow_num_bins or 0
+        self._placed_bytes = 0
         # Whether the planner must feed every listing row to one instance
         # (global packing) or may run one instance per listing shard.
         self._requires_global_input = requires_global_input
@@ -441,6 +447,9 @@ class OnlineBinPacker(FilePartitioner):
         # The budget of the next bin to be opened.
         if self._bins_opened < self._num_small_bins:
             return self._small_bin_bytes
+        if self._grow_num_bins:
+            grown = self._placed_bytes // self._grow_num_bins
+            return min(self._cap, max(self._min_bin_bytes, grown))
         return self._cap
 
     def _open_bin_cap(self) -> int:
@@ -500,6 +509,7 @@ class OnlineBinPacker(FilePartitioner):
             self._output.append(Bin((item,), 0))
             return
         item_bytes = item.size_bytes
+        self._placed_bytes += item_bytes
         seen_bytes = self._seen_bytes_by_path.get(item.file.path, 0)
         self._seen_bytes_by_path[item.file.path] = seen_bytes + item_bytes
         cap = self._next_bin_cap()

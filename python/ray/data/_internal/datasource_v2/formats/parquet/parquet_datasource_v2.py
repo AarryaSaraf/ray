@@ -549,24 +549,28 @@ def make_row_group_bin_packer(
     #   small first: the first (per-CPU factor x CPUs) tasks get the small size.
     #   fit: every task gets listing bytes / (per-CPU factor x CPUs), no less than
     #   the minimum and no more than the usual size.
+    #   grow: as fit, but on the bytes listed so far when the task is opened, so
+    #   no task waits for the listing to end.
     small_bin_bytes = env_integer("RAY_DATA_PARQUET_BIN_PACKING_SMALL_BYTES", 0)
     fit_min_bin_bytes = env_integer("RAY_DATA_PARQUET_BIN_PACKING_FIT_MIN_BYTES", 0)
+    grow_min_bin_bytes = env_integer("RAY_DATA_PARQUET_BIN_PACKING_GROW_MIN_BYTES", 0)
     bins_per_cpu = env_float("RAY_DATA_PARQUET_BIN_PACKING_BINS_PER_CPU", 1.0)
     num_cpu_bins = 0
-    if small_bin_bytes or fit_min_bin_bytes:
+    if small_bin_bytes or fit_min_bin_bytes or grow_min_bin_bytes:
         import ray
 
         num_cpu_bins = max(1, int(bins_per_cpu * ray.cluster_resources().get("CPU", 1)))
     logger.debug(
         "OnlineBinPacker(max_bin_bytes=%d, max_shared_open_bins=%d, "
         "split_coalesced=%s, isolate_heavy_files=%s, small_bin_bytes=%d, "
-        "fit_min_bin_bytes=%d, num_cpu_bins=%d)",
+        "fit_min_bin_bytes=%d, grow_min_bin_bytes=%d, num_cpu_bins=%d)",
         max_bin_bytes,
         max_shared_open_bins,
         split_coalesced,
         isolate_heavy_files,
         small_bin_bytes,
         fit_min_bin_bytes,
+        grow_min_bin_bytes,
         num_cpu_bins,
     )
     return OnlineBinPacker(
@@ -577,5 +581,6 @@ def make_row_group_bin_packer(
         small_bin_bytes=small_bin_bytes or None,
         num_small_bins=num_cpu_bins,
         fit_num_bins=num_cpu_bins if fit_min_bin_bytes else None,
-        min_bin_bytes=max(1, fit_min_bin_bytes),
+        grow_num_bins=num_cpu_bins if grow_min_bin_bytes else None,
+        min_bin_bytes=max(1, fit_min_bin_bytes, grow_min_bin_bytes),
     )
