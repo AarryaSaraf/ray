@@ -284,12 +284,44 @@ _SIZINGS = {
 }
 _SIZING_SWITCHES = sorted({key for sizing in _SIZINGS.values() for key in sizing})
 
+# Experiment only (round 17): settings a run can take that are not read task sizings.
+# "v1" reads with the old Parquet reader; "footer32" and "footer64" give the new
+# reader's listing that many footer reader actors (8 by default); "disk" and "v1_disk"
+# shuffle through local disk, as Ray Data does by default, with the new and old reader.
+_FOOTER_ACTORS = "RAY_DATA_PARQUET_FOOTER_NUM_ACTORS"
+_RUN_SETTINGS = {
+    "v1": {"use_datasource_v2": False},
+    "footer32": {_FOOTER_ACTORS: 32},
+    "footer64": {_FOOTER_ACTORS: 64},
+    "disk": {"use_disk_based_hash_shuffle": True},
+    "v1_disk": {"use_datasource_v2": False, "use_disk_based_hash_shuffle": True},
+}
+_CONTEXT_DEFAULTS = {}
+
 
 def set_sizing(sizing: str):
+    assert sizing in _SIZINGS or sizing in _RUN_SETTINGS, sizing
     for switch in _SIZING_SWITCHES:
         os.environ.pop(f"RAY_DATA_PARQUET_BIN_PACKING_{switch}", None)
-    for switch, value in _SIZINGS[sizing].items():
+    for switch, value in _SIZINGS.get(sizing, {}).items():
         os.environ[f"RAY_DATA_PARQUET_BIN_PACKING_{switch}"] = str(value)
+    # Both are read on the driver when a query is planned, so they can change per run.
+    context = ray.data.DataContext.get_current()
+    for field in ("use_datasource_v2", "use_disk_based_hash_shuffle"):
+        _CONTEXT_DEFAULTS.setdefault(field, getattr(context, field))
+        setattr(context, field, _CONTEXT_DEFAULTS[field])
+    os.environ.pop(_FOOTER_ACTORS, None)
+    for setting, value in _RUN_SETTINGS.get(sizing, {}).items():
+        if setting == _FOOTER_ACTORS:
+            os.environ[setting] = str(value)
+        else:
+            setattr(context, setting, value)
+    print(
+        f"run settings {sizing}: v2={context.use_datasource_v2} "
+        f"disk_shuffle={context.use_disk_based_hash_shuffle} "
+        f"footer_actors={os.environ.get(_FOOTER_ACTORS, 'default')}",
+        flush=True,
+    )
 
 
 def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1, report_tasks=False):
@@ -343,9 +375,7 @@ def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1, report_tasks=Fa
             print("\n".join(report), flush=True)
             reports += report
             read_lines += [
-                line
-                for line in report
-                if "| ReadFiles" in line or "| ListFiles |" in line
+                line for line in report if "| Read" in line or "| ListFiles |" in line
             ]
     benchmark.write_result()
     print("\n".join(run_lines), flush=True)
