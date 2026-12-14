@@ -23,7 +23,7 @@ import pyarrow.fs as pafs
 from pyarrow.parquet import ColumnSchema, FileMetaData, ParquetSchema, RowGroupMetaData
 
 import ray
-from ray._common.utils import env_float, env_integer
+from ray._common.utils import env_bool, env_float, env_integer
 from ray.data._internal.datasource_v2.common.file_pruners import (
     PartitionPredicatePruner,
 )
@@ -182,6 +182,11 @@ class RowGroupSizingConfig:
     # A scaled row group may hold longer values than the sized ones, so it leans high.
     scaled_size_factor: float = dataclass_field(
         default_factory=lambda: env_float("RAY_DATA_PARQUET_SCALED_SIZE_FACTOR", 1.25)
+    )
+    # Experiment only: size a row group as before the decoded-size estimate, by the
+    # uncompressed bytes of the columns read, with no memory estimate.
+    size_by_uncompressed: bool = dataclass_field(
+        default_factory=lambda: env_bool("RAY_DATA_PARQUET_SIZE_BY_UNCOMPRESSED", False)
     )
 
 
@@ -990,8 +995,20 @@ class FooterReader:
         )
         rg_ids = [i for i in rg_indices if i not in stubbed_ids]
         rates = _SizedRates(self.sizing_config.scaled_size_factor)
-        sizes: dict[int, tuple[int, int]] = {}
-        if rg_ids:
+        sizes: dict[int, tuple[int, int | None]] = {}
+        if rg_ids and self.sizing_config.size_by_uncompressed:
+            sizing = self._file_sizing(
+                file=file,
+                fragment=fragment,
+                metadata=metadata,
+                partition_values=partition_values,
+            )
+            for rg_idx in rg_ids:
+                uncompressed = _row_group_uncompressed_size(
+                    metadata.row_group(rg_idx), sizing.leaf_indices
+                )
+                sizes[rg_idx] = uncompressed, None
+        elif rg_ids:
             # One Thrift walk per file over the footer bytes ``metadata`` already
             # holds, reading only the row groups sized -- no extra IO, though
             # ``__reduce__`` re-serializes the footer, so skip it when no row
