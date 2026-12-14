@@ -290,10 +290,18 @@ _SIZING_SWITCHES = sorted({key for sizing in _SIZINGS.values() for key in sizing
 # "v1_disk" shuffle through local disk, as Ray Data does by default, with the new and
 # old reader; "noest128" sizes the new reader's tasks as before the decoded-size
 # estimate (128 MiB of the read columns' uncompressed bytes, no memory request) and
-# "noest512" the same way at 512 MiB.
+# "noest512" the same way at 512 MiB. Round 19, the new reader's listing: "tasks16" reads
+# footers in plain tasks instead of the 8 actors, 16 in flight as now; "tasks64" 64 in
+# flight; "tasks64free" the same with tasks that hold no CPU; "tasks64r10" the same
+# returning ten files' footers an object; "nofooter" reads no footers, a file a task.
 _FOOTER_ACTORS = "RAY_DATA_PARQUET_FOOTER_NUM_ACTORS"
 _BY_UNCOMPRESSED = "RAY_DATA_PARQUET_SIZE_BY_UNCOMPRESSED"
 _BIN_BYTES = "RAY_DATA_PARQUET_BIN_PACKING_BYTES"
+_FOOTER_TASKS = "RAY_DATA_PARQUET_FOOTER_TASKS"
+_FOOTER_TASK_CPUS = "RAY_DATA_PARQUET_FOOTER_TASK_CPUS"
+_FOOTER_IN_FLIGHT = "RAY_DATA_PARQUET_FOOTER_MAX_INFLIGHT_BATCHES"
+_FOOTER_RESULTS = "RAY_DATA_PARQUET_FOOTER_RESULT_BATCH_SIZE"
+_NO_FOOTERS = "RAY_DATA_PARQUET_LISTING_NO_FOOTERS"
 _RUN_SETTINGS = {
     "v1": {"use_datasource_v2": False},
     "footer32": {_FOOTER_ACTORS: 32},
@@ -302,8 +310,22 @@ _RUN_SETTINGS = {
     "v1_disk": {"use_datasource_v2": False, "use_disk_based_hash_shuffle": True},
     "noest128": {_BY_UNCOMPRESSED: 1, _BIN_BYTES: 128 * _MIB},
     "noest512": {_BY_UNCOMPRESSED: 1},
+    "tasks16": {_FOOTER_TASKS: 1},
+    "tasks64": {_FOOTER_TASKS: 1, _FOOTER_IN_FLIGHT: 64},
+    "tasks64free": {_FOOTER_TASKS: 1, _FOOTER_IN_FLIGHT: 64, _FOOTER_TASK_CPUS: 0},
+    "tasks64r10": {_FOOTER_TASKS: 1, _FOOTER_IN_FLIGHT: 64, _FOOTER_RESULTS: 10},
+    "nofooter": {_NO_FOOTERS: 1},
 }
-_RUN_ENV = (_FOOTER_ACTORS, _BY_UNCOMPRESSED, _BIN_BYTES)
+_RUN_ENV = (
+    _FOOTER_ACTORS,
+    _BY_UNCOMPRESSED,
+    _BIN_BYTES,
+    _FOOTER_TASKS,
+    _FOOTER_TASK_CPUS,
+    _FOOTER_IN_FLIGHT,
+    _FOOTER_RESULTS,
+    _NO_FOOTERS,
+)
 _CONTEXT_DEFAULTS = {}
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import logging
 import time
+import uuid
 from typing import (
     TYPE_CHECKING,
     AbstractSet,
@@ -21,7 +22,7 @@ import pyarrow as pa
 from typing_extensions import override
 
 import ray
-from ray._common.utils import env_integer
+from ray._common.utils import env_bool, env_float, env_integer
 from ray.data._internal.datasource_v2.common.actor_pool import (
     LazyActorPool,
     dispatch_batches,
@@ -40,6 +41,7 @@ from ray.data._internal.datasource_v2.common.pushdown_utils import (
 )
 from ray.data._internal.datasource_v2.formats.parquet.footer_reader import (
     ChunkedFile,
+    FooterReader,
     FooterReaderActor,
     RowGroupSizingConfig,
 )
@@ -84,6 +86,35 @@ _DEFAULT_MAX_INFLIGHT_BATCHES: Optional[int] = env_integer(
 )
 # Bin sizing now belongs to ``OnlineBinPacker``, which the datasource supplies
 # as a ``FilePartitioner``; see ``ParquetDatasourceV2.get_file_partitioner``.
+
+
+# Experiment only: the footer reader of each worker process that ran a footer task.
+_TASK_READERS: Dict[str, FooterReader] = {}
+
+
+@ray.remote(num_returns="streaming", scheduling_strategy="SPREAD")
+def _read_footers_in_task(
+    token: str,
+    reader_kwargs: Dict[str, Any],
+    files: List["FileInfo"],
+    result_batch_size: int,
+    partition_values: Optional[Dict[str, Mapping[str, Any]]],
+):
+    """Experiment only: ``FooterReader.read_footers`` in a plain task."""
+    reader = _TASK_READERS.get(token)
+    if reader is None:
+        _TASK_READERS.clear()
+        io_threads = pa.io_thread_count()
+        reader = _TASK_READERS[token] = FooterReader(**reader_kwargs)
+        # The worker runs read tasks afterwards; leave Arrow's IO pool as it was.
+        pa.set_io_thread_count(io_threads)
+    # Called directly, outside an actor; the stub types it as a remote method.
+    # pyrefly: ignore[not-callable]
+    yield from reader.read_footers(
+        files,
+        result_batch_size=result_batch_size,
+        partition_values=partition_values,
+    )
 
 
 def _chunked_file_to_manifest(chunked_file: ChunkedFile) -> FileManifest:
@@ -250,6 +281,9 @@ class FooterFileIndexer(NonSamplingFileIndexer):
         # Reads its environment variables here, on the driver, for the footer
         # readers to size with.
         self._sizing_config = RowGroupSizingConfig()
+        # Experiment only: read footers in plain tasks instead of a pool of actors.
+        self._footers_in_tasks = env_bool("RAY_DATA_PARQUET_FOOTER_TASKS", False)
+        self._footer_task_cpus = env_float("RAY_DATA_PARQUET_FOOTER_TASK_CPUS", 1.0)
 
     @override
     def with_read_schema(self, schema: pa.Schema) -> "FooterFileIndexer":
@@ -374,9 +408,7 @@ class FooterFileIndexer(NonSamplingFileIndexer):
             and projected_columns is not None
             and len(projected_columns) == 0
         )
-        with reader_actor_pool(
-            FooterReaderActor,
-            num_actors=self._num_actors,
+        reader_kwargs: Dict[str, Any] = dict(
             filesystem=filesystem,
             io_concurrency=self._io_concurrency,
             filter_expr=predicate,
@@ -393,8 +425,16 @@ class FooterFileIndexer(NonSamplingFileIndexer):
             retried_io_errors=self._retried_io_errors,
             io_retry_max_attempts=self._io_retry_max_attempts,
             stub_fully_matched=stub_fully_matched,
+        )
+        with reader_actor_pool(
+            FooterReaderActor, num_actors=self._num_actors, **reader_kwargs
         ) as pool:
-            manifests = self._read_footers(pool, file_infos, limit)
+            manifests = self._read_footers(
+                pool,
+                file_infos,
+                limit,
+                task_reader_kwargs=reader_kwargs if self._footers_in_tasks else None,
+            )
             if shuffle_row_groups:
                 assert shuffle_config is not None
                 manifests = _shuffle_row_group_runs(
@@ -409,11 +449,30 @@ class FooterFileIndexer(NonSamplingFileIndexer):
         pool: LazyActorPool,
         file_infos: "Iterable[FileInfo]",
         limit: Optional[int],
+        task_reader_kwargs: Optional[Dict[str, Any]] = None,
     ) -> Iterator[FileManifest]:
+        # Experiment only: with ``task_reader_kwargs`` the footers are read by plain
+        # tasks, each building (once a worker process) the reader an actor would be.
+        task_token = uuid.uuid4().hex
+        task_reader_ref = (
+            ray.put(task_reader_kwargs) if task_reader_kwargs is not None else None
+        )
+
         def submit(pool: LazyActorPool, batch: List[FileInfo]) -> Any:
             # Streaming ``@ray.method``; stub types ``.remote`` as ``ObjectRef``
             # and don't preserve the method's keyword args.
             marks.setdefault("first files listed", time.time())
+            if task_reader_ref is not None:
+                marks.setdefault("actors requested", time.time())
+                return _read_footers_in_task.options(
+                    num_cpus=self._footer_task_cpus
+                ).remote(
+                    task_token,
+                    task_reader_ref,
+                    batch,
+                    self._result_batch_size,
+                    self._listed_partition_values(batch),
+                )
             actor = pool.next_actor()
             marks.setdefault("actors requested", time.time())
             return actor.read_footers.remote(
