@@ -51,7 +51,8 @@ class FileChunk:
     # makes no estimate. Parquet records PyArrow's peak, estimated from the footer.
     peak_decoded_memory_bytes: Optional[int] = None
     # Rows the reader returns for this run instead of reading it, known from
-    # metadata. Only a filtered count sets it; ``None`` means the run is read.
+    # metadata. Only a read of row counts and folder columns sets it; ``None``
+    # means the run is read.
     matched_rows: Optional[int] = None
 
     def __post_init__(self):

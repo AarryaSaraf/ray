@@ -1088,7 +1088,8 @@ def test_count_matches_rows(
 
 
 def test_filtered_count_reads_only_partial_runs(tmp_path, restore_ctx, monkeypatch):
-    """Runs the footers settle, nulls included, are not read; only the rest are."""
+    """Runs the footers settle, nulls and folder columns included, are not read;
+    only the rest are."""
     # f000..f003 hold ids 0..399, 100 per file in row groups of 50. The same
     # files sit in folders too: half=0 holds f000 and f001, half=1 the rest.
     flat = tmp_path / "flat"
@@ -1203,6 +1204,52 @@ def test_filtered_count_reads_only_partial_runs(tmp_path, restore_ctx, monkeypat
     assert [row for record in records for row in record] == [
         {"path": str(nulls / "f.parquet"), "unit_ids": [1]}
     ]
+
+    # Grouping by a folder column needs only row counts from files whose folders
+    # supply it. root.parquet stores ``year`` itself, so it is read.
+    folders = tmp_path / "folders"
+    (folders / "year=2024").mkdir(parents=True)
+    pq.write_table(
+        pa.table({"id": range(100)}),
+        str(folders / "year=2024" / "f.parquet"),
+        row_group_size=50,
+    )
+    pq.write_table(
+        pa.table({"id": range(100), "year": ["2022"] * 100}),
+        str(folders / "root.parquet"),
+        row_group_size=50,
+    )
+    root, in_folder = str(folders / "root.parquet"), str(
+        folders / "year=2024/f.parquet"
+    )
+
+    def counts_and_reads(ds):
+        trace_path.unlink(missing_ok=True)
+        counts = sorted(
+            (row["year"], row["count()"])
+            for row in ds.groupby("year").count().take_all()
+        )
+        lines = trace_path.read_text().splitlines()
+        reads = sorted(
+            (row["path"], tuple(row["unit_ids"]))
+            for line in lines
+            for row in json.loads(line)
+        )
+        return counts, reads
+
+    filtered = ray.data.read_parquet(str(folders)).filter(expr=col("id") >= 25)
+    assert counts_and_reads(filtered) == (
+        [("2022", 75), ("2024", 75)],
+        [(root, (0, 1)), (in_folder, (0,))],
+    )
+    assert counts_and_reads(ray.data.read_parquet(str(folders))) == (
+        [("2022", 100), ("2024", 100)],
+        [(root, (0, 1))],
+    )
+    restore_ctx.execution_options.preserve_order = True
+    ordered = ray.data.read_parquet(str(folders)).filter(expr=col("id") >= 25)
+    years = [row["year"] for row in ordered.select_columns(["year"]).take_all()]
+    assert years == ["2022"] * 75 + ["2024"] * 75
 
 
 @pytest.mark.parametrize(

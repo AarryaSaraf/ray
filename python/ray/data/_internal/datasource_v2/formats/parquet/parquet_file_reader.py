@@ -1,3 +1,4 @@
+import itertools
 import logging
 import math
 from concurrent.futures import ThreadPoolExecutor
@@ -181,28 +182,6 @@ def _estimate_batch_size_from_metadata(
     return target_batch_size
 
 
-def _split_stubbed(manifest: FileManifest) -> Tuple[int, FileManifest]:
-    """Split a manifest into the row count of its stubbed runs and the rows
-    still to read."""
-    stub_rows = 0
-    to_read: List[int] = []
-    for idx, chunk_metadata in enumerate(manifest.file_chunk_metadatas):
-        if chunk_metadata is None:
-            to_read.append(idx)
-            continue
-        chunk = FileChunk.from_metadata(chunk_metadata)
-        if chunk.matched_rows is not None:
-            stub_rows += chunk.matched_rows
-        else:
-            to_read.append(idx)
-
-    if len(to_read) == len(manifest):
-        return stub_rows, manifest
-
-    read_mask = pa.array(to_read, type=pa.int64())
-    return stub_rows, FileManifest(manifest.as_block().take(read_mask))
-
-
 def _estimate_batch_size_from_chunk_stats(
     size_bytes: int,
     num_rows: int,
@@ -279,6 +258,21 @@ def _min_max_nulls_from_stats(
             return None
         result[column] = _MinMaxNulls(min=lo, max=hi, has_nulls=stats.null_count > 0)
     return result
+
+
+def _stub_columns(
+    *, limit: Optional[int], columns: Optional[Sequence[str]]
+) -> Optional[Tuple[str, ...]]:
+    """The projection a scan may answer from row counts, ``None`` if it can't.
+
+    A file whose folders supply every projected column needs only the row
+    counts of its fully matched row groups: an empty projection is a
+    ``count()``, and ``groupby("year").count()`` projects the folder column
+    ``year``. A limit, or a read of every column, rules it out.
+    """
+    if limit is not None or columns is None:
+        return None
+    return tuple(columns)
 
 
 @DeveloperAPI
@@ -932,12 +926,58 @@ class ParquetFileReader(FileReader, SupportsMetadata):
 
     @override
     def read(self, input_split: FileManifest) -> Iterator[pa.Table]:
-        """Answer stubbed runs from their ``FileChunk.matched_rows`` (the listing
-        sets it only on filtered counts); read everything else."""
-        stub_rows, input_split = _split_stubbed(input_split)
-        if stub_rows:
-            yield pa.table({_BATCH_SIZE_PRESERVING_STUB_COL_NAME: pa.nulls(stub_rows)})
-        yield from super().read(input_split)
+        """Answer stubbed runs from their ``FileChunk.matched_rows`` and folder
+        values (the listing sets it only on reads of row counts and folder
+        columns); read everything else."""
+        from ray.data.context import DataContext
+
+        columns = None if self._columns is None else tuple(self._columns)
+        # Per manifest row, the folder values that answer it and its row count;
+        # ``None`` for the rows that are read.
+        keys: List[Optional[Tuple[Any, ...]]] = []
+        rows: List[int] = []
+        for path, chunk_metadata in zip(
+            input_split.paths, input_split.file_chunk_metadatas
+        ):
+            chunk = (
+                None
+                if chunk_metadata is None
+                else FileChunk.from_metadata(chunk_metadata)
+            )
+            if columns is not None and chunk is not None and not chunk.needs_read:
+                values = self._get_partition_values(path) if columns else {}
+                if set(columns) <= values.keys():
+                    keys.append(tuple(values[column] for column in columns))
+                    rows.append(chunk.matched_rows)
+                    continue
+            keys.append(None)
+            rows.append(0)
+        if all(key is None for key in keys):
+            yield from super().read(input_split)
+            return
+        order = list(range(len(input_split)))
+        if (
+            not columns
+            or not DataContext.get_current().execution_options.preserve_order
+        ):
+            # Rows may come in any order: answer the stubbed rows first and read
+            # the rest in one pass.
+            order.sort(key=lambda idx: keys[idx] is None)
+        for key, group in itertools.groupby(order, key=keys.__getitem__):
+            idxs = list(group)
+            num_rows = sum(rows[idx] for idx in idxs)
+            if key is None:
+                take = pa.array(idxs, type=pa.int64())
+                yield from super().read(FileManifest(input_split.as_block().take(take)))
+            elif num_rows:
+                table = pa.table(
+                    {_BATCH_SIZE_PRESERVING_STUB_COL_NAME: pa.nulls(num_rows)}
+                )
+                if columns:
+                    table = self._apply_partition_values(
+                        table, dict(zip(columns, key))
+                    ).select(list(columns))
+                yield table
 
     @override
     def read_metadata(self, file_manifest: FileManifest) -> Iterator[BlockMetadata]:

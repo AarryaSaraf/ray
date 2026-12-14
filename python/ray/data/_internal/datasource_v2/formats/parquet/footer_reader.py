@@ -366,7 +366,7 @@ class FooterReader:
         column_field_ids: Mapping[str, int] | None = None,
         *,
         io_retry_max_attempts: int | None = None,
-        stub_fully_matched: bool = False,
+        stub_columns: tuple[str, ...] | None = None,
     ):
         from ray.data.context import (
             DEFAULT_IO_RETRY_MAX_ATTEMPTS,
@@ -403,7 +403,9 @@ class FooterReader:
             filter_expr,
             partition_pruner.predicate if partition_pruner is not None else None,
         )
-        self._stub_fully_matched = stub_fully_matched
+        # Set when the read needs only row counts and these folder columns; see
+        # ``_stubs_matched_row_groups``.
+        self._stub_columns = stub_columns
         self._partition_value_parser = (
             _PartitionValueParser(self.partitioning)
             if self.partitioning is not None
@@ -468,6 +470,18 @@ class FooterReader:
         # The last few ``_leaf_profiles``. The footer threads only ever swap in a
         # new list, so they need no lock.
         self._kept_profiles: list[_KeptProfiles] = []
+
+    def _stubs_matched_row_groups(
+        self, path: str, partition_values: Mapping[str, Any] | None
+    ) -> bool:
+        """Whether the reader answers ``path``'s matched row groups from their
+        row counts (``FileChunk.matched_rows``): its folders supply every
+        projected column."""
+        if self._stub_columns is None:
+            return False
+        if partition_values is None:
+            partition_values = self._partition_values(path)
+        return set(self._stub_columns) <= partition_values.keys()
 
     def _partition_values(self, path: str) -> dict[str, Any]:
         """``path``'s partition values, as the read tasks parse them."""
@@ -970,6 +984,7 @@ class FooterReader:
         # Rows the predicate keeps in partly matched row groups the footer counted.
         # A count read answers these from the footer too.
         partial_counts: dict[int, int] = {}
+        stub = self._stubs_matched_row_groups(path, partition_values)
         if len(unprocessed_rg_ids) < metadata.num_row_groups:
             # Some row groups of this file are already checkpointed. Narrow the
             # fragment to the rest now, so that (1) the predicate split below
@@ -1057,11 +1072,12 @@ class FooterReader:
             # No physical predicate does not prove a missing path condition.
             fully_by_idx = dict.fromkeys(rg_indices, complete_filter)
 
-        # A count read answers fully matched and footer-counted row groups from
-        # metadata (see ``FileChunk.matched_rows``), so it sizes only the others.
+        # A read of row counts and folder values answers fully matched and
+        # footer-counted row groups from metadata (see
+        # ``FileChunk.matched_rows``), so it sizes only the others.
         stubbed_ids = (
             {i for i in rg_indices if fully_by_idx.get(i, True) or i in partial_counts}
-            if self._stub_fully_matched
+            if stub
             else set()
         )
         rg_ids = [i for i in rg_indices if i not in stubbed_ids]
