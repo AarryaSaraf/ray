@@ -81,6 +81,8 @@ class ParquetScanner(ArrowFileScanner, SupportsMinMaxPushdown):
     # The reader ``create_reader`` builds; a format whose files are Parquet
     # can substitute a subclass.
     reader_class: ClassVar[Type[ParquetFileReader]] = ParquetFileReader
+    # ``ParquetFileReader`` adds each file's partition values before filtering.
+    reader_filters_partition_columns: ClassVar[bool] = True
 
     @override
     def push_min_max(self, columns: List[str]) -> Optional["ParquetScanner"]:
