@@ -294,7 +294,13 @@ _SIZING_SWITCHES = sorted({key for sizing in _SIZINGS.values() for key in sizing
 # footers in plain tasks instead of the 8 actors; "results10" has a footer call return
 # its ten files as one object instead of ten; "blocks10" also emits them as one listing
 # block instead of ten; "tasks_blocks10" is "tasks16" and "blocks10" together;
-# "nofooter" reads no footers, a file a task.
+# "nofooter" reads no footers, a file a task. Round 20, Q6: "tasks64" is "tasks16" with
+# 64 footer tasks in flight instead of 16; "shards8" and "shards32" list the files when
+# the query is planned and give the listing that many tasks, each reading its share of
+# the footers in plain tasks and packing its own read tasks; "noprune" keeps every row
+# group without testing its statistics against the filter; "nofusion" keeps the read
+# its own operator; "reserve10" lets an operator reserve a tenth of the cluster's
+# resources between them instead of half.
 _FOOTER_ACTORS = "RAY_DATA_PARQUET_FOOTER_NUM_ACTORS"
 _BY_UNCOMPRESSED = "RAY_DATA_PARQUET_SIZE_BY_UNCOMPRESSED"
 _BIN_BYTES = "RAY_DATA_PARQUET_BIN_PACKING_BYTES"
@@ -302,6 +308,10 @@ _FOOTER_TASKS = "RAY_DATA_PARQUET_FOOTER_TASKS"
 _FOOTER_RESULTS = "RAY_DATA_PARQUET_FOOTER_RESULT_BATCH_SIZE"
 _NO_FOOTERS = "RAY_DATA_PARQUET_LISTING_NO_FOOTERS"
 _MANIFEST_PER_RESULT = "RAY_DATA_PARQUET_LISTING_MANIFEST_PER_RESULT"
+_FOOTER_INFLIGHT = "RAY_DATA_PARQUET_FOOTER_MAX_INFLIGHT_BATCHES"
+_LIST_SHARDS = "RAY_DATA_LIST_FILES_SHARDS"
+_NO_PRUNING = "RAY_DATA_PARQUET_LISTING_NO_RG_PRUNING"
+_NO_FUSION = "RAY_DATA_NO_READ_FUSION"
 _RUN_SETTINGS = {
     "v1": {"use_datasource_v2": False},
     "footer32": {_FOOTER_ACTORS: 32},
@@ -315,6 +325,12 @@ _RUN_SETTINGS = {
     "blocks10": {_FOOTER_RESULTS: 10, _MANIFEST_PER_RESULT: 1},
     "tasks_blocks10": {_FOOTER_TASKS: 1, _FOOTER_RESULTS: 10, _MANIFEST_PER_RESULT: 1},
     "nofooter": {_NO_FOOTERS: 1},
+    "tasks64": {_FOOTER_TASKS: 1, _FOOTER_INFLIGHT: 64},
+    "shards8": {_LIST_SHARDS: 8, _FOOTER_TASKS: 1},
+    "shards32": {_LIST_SHARDS: 32, _FOOTER_TASKS: 1},
+    "noprune": {_NO_PRUNING: 1},
+    "nofusion": {_NO_FUSION: 1},
+    "reserve10": {"op_resource_reservation_ratio": 0.1},
 }
 _RUN_ENV = (
     _FOOTER_ACTORS,
@@ -324,8 +340,88 @@ _RUN_ENV = (
     _FOOTER_RESULTS,
     _NO_FOOTERS,
     _MANIFEST_PER_RESULT,
+    _FOOTER_INFLIGHT,
+    _LIST_SHARDS,
+    _NO_PRUNING,
+    _NO_FUSION,
+)
+_CONTEXT_FIELDS = (
+    "use_datasource_v2",
+    "use_disk_based_hash_shuffle",
+    "op_resource_reservation_ratio",
 )
 _CONTEXT_DEFAULTS = {}
+# Experiment only: the dataset a query last executed, for printing its plans.
+LAST_DATASET = []
+
+
+def note_dataset(dataset) -> None:
+    LAST_DATASET[:] = [dataset]
+
+
+def plan_report(case: str) -> list:
+    """The logical and physical plans of the run's dataset, a line each."""
+    from ray.data._internal.util import explain_plan
+
+    if not LAST_DATASET:
+        return []
+    text = explain_plan(LAST_DATASET[0]._logical_plan)
+    return [f"plan {case} | {line}" for line in text.splitlines() if line.strip()]
+
+
+def listing_profile(case: str) -> list:
+    """Lines summing the timings the listing left in the cluster's key-value store."""
+    import json
+
+    from ray.experimental.internal_kv import (
+        _internal_kv_del,
+        _internal_kv_get,
+        _internal_kv_list,
+    )
+
+    found = {}
+    for key in _internal_kv_list("tpch_prof:"):
+        value = _internal_kv_get(key)
+        if value:
+            found.setdefault(key.decode().split(":")[1], []).append(json.loads(value))
+    _internal_kv_del("tpch_prof:", del_by_prefix=True)
+
+    def total(records, field):
+        return sum(record[field] for record in records)
+
+    lines = []
+    listings, footers = found.get("listing", []), found.get("footer", [])
+    if listings:
+        took = sorted(r["ended"] - r["marks"]["entered"] for r in listings)
+        parts = {k: total(listings, k) for k in ("waiting", "fetching", "manifests")}
+        parts["yielded"] = total(listings, "yielded")
+        lines.append(
+            f"profile {case} | listing | {len(listings)} tasks | "
+            f"{total(listings, 'files')} files | "
+            f"{total(listings, 'manifests_out')} manifests | seconds sum {sum(took):.2f} "
+            f"longest {took[-1]:.2f} | "
+            + " | ".join(f"{k} {v:.2f}" for k, v in parts.items())
+            + f" | other {sum(took) - sum(parts.values()):.2f}"
+        )
+    if footers:
+        calls = sorted(r["call_s"] for r in footers)
+        lines.append(
+            f"profile {case} | footers | {len(footers)} calls | "
+            f"{total(footers, 'files')} files | call seconds sum {sum(calls):.2f} "
+            f"median {calls[len(calls) // 2]:.3f} longest {calls[-1]:.3f} | "
+            f"thread seconds fetch {total(footers, 'fetch_s'):.2f} "
+            f"filter {total(footers, 'filter_s'):.2f} "
+            f"sizing {total(footers, 'sizing_s'):.2f} "
+            f"chunks {total(footers, 'chunks_s'):.2f} | "
+            f"row groups {total(footers, 'row_groups')} "
+            f"kept {total(footers, 'kept')} "
+            f"fully matched {total(footers, 'fully_matched')} | "
+            f"read units {total(footers, 'chunks')} | "
+            f"leaf columns {max(r['leaves_read'] for r in footers)} of "
+            f"{max(r['leaves'] for r in footers)} | "
+            f"filtered files {total(footers, 'filtered_files')}"
+        )
+    return lines
 
 
 def set_sizing(sizing: str):
@@ -336,7 +432,7 @@ def set_sizing(sizing: str):
         os.environ[f"RAY_DATA_PARQUET_BIN_PACKING_{switch}"] = str(value)
     # All are read on the driver when a query is planned, so they can change per run.
     context = ray.data.DataContext.get_current()
-    for field in ("use_datasource_v2", "use_disk_based_hash_shuffle"):
+    for field in _CONTEXT_FIELDS:
         _CONTEXT_DEFAULTS.setdefault(field, getattr(context, field))
         setattr(context, field, _CONTEXT_DEFAULTS[field])
     for variable in _RUN_ENV:
@@ -349,9 +445,21 @@ def set_sizing(sizing: str):
     print(
         f"run settings {sizing}: v2={context.use_datasource_v2} "
         f"disk_shuffle={context.use_disk_based_hash_shuffle} "
+        f"reservation={context.op_resource_reservation_ratio} "
         + " ".join(f"{v[9:]}={os.environ.get(v, 'default')}" for v in _RUN_ENV),
         flush=True,
     )
+
+
+# The lines of a run's report that are printed again at the very end of the log.
+_KEPT_LINE_PARTS = (
+    "| Read",
+    "| ListFiles",
+    "| Project",
+    "read_footers",
+    "profile ",
+    "plan ",
+)
 
 
 def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1, report_tasks=False):
@@ -402,10 +510,19 @@ def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1, report_tasks=Fa
                 report = [f"stage {case}: report failed: {error!r}"]
             # Printed after each run and again at the end: Buildkite keeps only the
             # tail of the log and has dropped the last lines of some jobs.
+            try:
+                report += listing_profile(case)
+                # Once a setting: the plans do not change between its runs.
+                if rotation and run < len(rotation):
+                    report += plan_report(case)
+            except Exception as error:
+                report.append(f"profile {case}: failed: {error!r}")
             print("\n".join(report), flush=True)
             reports += report
             read_lines += [
-                line for line in report if "| Read" in line or "| ListFiles |" in line
+                line
+                for line in report
+                if any(part in line for part in _KEPT_LINE_PARTS)
             ]
     benchmark.write_result()
     print("\n".join(run_lines), flush=True)

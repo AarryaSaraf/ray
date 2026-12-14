@@ -548,6 +548,7 @@ def _read_datasource_v2(
     import builtins
     import time
 
+    from ray._common.utils import env_integer
     from ray.data._internal.datasource_v2.common.listing_utils import (
         DEFAULT_SCHEMA_FILE_INFO_BLOCK_SIZE,
         _build_pruners,
@@ -621,6 +622,11 @@ def _read_datasource_v2(
     # listed or opened here, so an empty table still reads and no partitioning is
     # derived from paths.
     sample = None
+    # Experiment only: list every file here and give ListFiles that many shards of
+    # them, each its own task; the schema still comes from the first 16 files.
+    listing_shards = env_integer("RAY_DATA_LIST_FILES_SHARDS", 0)
+    if sample_all_files_for_schema or not datasource.schema_needs_file_sample:
+        listing_shards = 0
     listing_started = time.perf_counter() if sample_all_files_for_schema else None
     if datasource.schema_needs_file_sample:
         # Full-schema mode retains the discovered files for execution. The
@@ -633,7 +639,9 @@ def _read_datasource_v2(
                 datasource.paths,
                 filesystem,
                 pruners,
-                max_files=None if sample_all_files_for_schema else 16,
+                max_files=(
+                    None if sample_all_files_for_schema or listing_shards else 16
+                ),
             )
         if len(sample) == 0:
             raise ValueError(
@@ -665,6 +673,19 @@ def _read_datasource_v2(
             )
             schema = inference.schema
             planning_num_rows = inference.num_rows
+        elif listing_shards and sample is not None and len(sample) > 16:
+            from ray.data._internal.datasource_v2.interfaces.file_manifest import (
+                FileManifest,
+            )
+
+            listed = sample.as_block()
+            schema = datasource.infer_schema(
+                FileManifest.construct_manifest(
+                    paths=listed[PATH_COLUMN_NAME].to_pylist()[:16],
+                    sizes=listed[FILE_SIZE_COLUMN_NAME].to_pylist()[:16],
+                    chunk_metadatas=[None] * 16,
+                )
+            )
         else:
             schema = datasource.infer_schema(sample)
     schema_elapsed = (
@@ -674,6 +695,18 @@ def _read_datasource_v2(
     # the schema; until here it only listed the sample's paths.
     indexer = indexer.with_read_schema(schema)
     prelisted_file_infos = None
+    if listing_shards:
+        assert sample is not None
+        import pyarrow as pa
+
+        listed = sample.as_block()
+        assert isinstance(listed, pa.Table)
+        file_infos = listed.select([PATH_COLUMN_NAME, FILE_SIZE_COLUMN_NAME])
+        per_shard = -(-file_infos.num_rows // listing_shards)
+        prelisted_file_infos = [
+            file_infos.slice(i, per_shard)
+            for i in builtins.range(0, file_infos.num_rows, per_shard)
+        ]
     if sample_all_files_for_schema:
         assert sample is not None
         import pyarrow as pa

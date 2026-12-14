@@ -44,6 +44,7 @@ from ray.data._internal.datasource_v2.formats.parquet.footer_reader import (
     FooterReader,
     FooterReaderActor,
     RowGroupSizingConfig,
+    put_listing_profile,
 )
 from ray.data._internal.datasource_v2.interfaces.file_manifest import (
     FILE_CHUNK_METADATA_COLUMN_NAME,
@@ -568,6 +569,16 @@ class FooterFileIndexer(NonSamplingFileIndexer):
             f"{time.time() - marks['entered']:.2f} s in all; "
             + ", ".join(f"{k} {v:.2f}" for k, v in spent.items()),
             flush=True,
+        )
+        put_listing_profile(
+            "listing",
+            {
+                "files": files_done,
+                "manifests_out": manifests_out,
+                "ended": time.time(),
+                "marks": marks,
+                **spent,
+            },
         )
 
     def _listed_partition_values(

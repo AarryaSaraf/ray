@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
 import math
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field as dataclass_field
 from typing import (
@@ -188,6 +190,26 @@ class RowGroupSizingConfig:
     size_by_uncompressed: bool = dataclass_field(
         default_factory=lambda: env_bool("RAY_DATA_PARQUET_SIZE_BY_UNCOMPRESSED", False)
     )
+    # Experiment only: keep every row group without testing its statistics against
+    # the filter.
+    skip_row_group_pruning: bool = dataclass_field(
+        default_factory=lambda: env_bool(
+            "RAY_DATA_PARQUET_LISTING_NO_RG_PRUNING", False
+        )
+    )
+
+
+def put_listing_profile(kind: str, payload: dict) -> None:
+    """Experiment only: leave timings in the cluster's key-value store, where the
+    benchmark collects them after a run."""
+    try:
+        from ray.experimental.internal_kv import _internal_kv_put
+
+        _internal_kv_put(
+            f"tpch_prof:{kind}:{uuid.uuid4().hex}", json.dumps(payload), overwrite=True
+        )
+    except Exception:
+        logger.debug("listing profile not stored", exc_info=True)
 
 
 class _RowGroupSizes(NamedTuple):
@@ -451,6 +473,8 @@ class FooterReader:
         # new list, so they need no lock.
         self._kept_profiles: list[_KeptProfiles] = []
         self._first_call = True
+        # Experiment only: one tuple of times and counts a file, see ``read_footers``.
+        self._profile: list[tuple] = []
         try:
             import psutil
 
@@ -902,6 +926,7 @@ class FooterReader:
         self, file: FileInfo, partition_values: Mapping[str, Any] | None = None
     ) -> ChunkedFile:
         path = file.path
+        entered = time.time()
         # The listing's size spares the open a request for it (a HEAD on S3).
         fragment = self.file_format.make_fragment(
             path,
@@ -922,6 +947,7 @@ class FooterReader:
         # The predicate's leaves are schema-derived, and a Parquet file has a
         # single schema, so resolve them once rather than rescanning every leaf
         # for each group.
+        fetched = time.time()
         file_filter, filter_columns, complete_filter = self._filter_for_file(
             path, metadata.schema
         )
@@ -940,7 +966,11 @@ class FooterReader:
             # the listing stop early and the resumed job return too few rows.
             fragment = fragment.subset(row_group_ids=unprocessed_rg_ids)
 
-        if file_filter is not None and filter_leaves.all_filter_columns_found:
+        if (
+            file_filter is not None
+            and filter_leaves.all_filter_columns_found
+            and not self.sizing_config.skip_row_group_pruning
+        ):
             # Predicate pushdown: drop row groups whose Parquet statistics
             # contradict the filter, so we never emit chunks the reader would
             # skip anyway. Each returned fragment views a single surviving group.
@@ -994,6 +1024,8 @@ class FooterReader:
             else set()
         )
         rg_ids = [i for i in rg_indices if i not in stubbed_ids]
+        filtered = time.time()
+        leaves_read = 0
         rates = _SizedRates(self.sizing_config.scaled_size_factor)
         sizes: dict[int, tuple[int, int | None]] = {}
         if rg_ids and self.sizing_config.size_by_uncompressed:
@@ -1008,6 +1040,7 @@ class FooterReader:
                     metadata.row_group(rg_idx), sizing.leaf_indices
                 )
                 sizes[rg_idx] = uncompressed, None
+            leaves_read = len(sizing.leaf_indices)
         elif rg_ids:
             # One Thrift walk per file over the footer bytes ``metadata`` already
             # holds, reading only the row groups sized -- no extra IO, though
@@ -1045,6 +1078,8 @@ class FooterReader:
                         ),
                         sizes=row_group_sizes,
                     )
+            leaves_read = len(sizing.leaf_indices)
+        sized_at = time.time()
         per_rg: list[FileChunk] = []
         for rg_idx in rg_indices:
             row_group = metadata.row_group(rg_idx)
@@ -1066,6 +1101,21 @@ class FooterReader:
         # coalesce_bytes == 0) so only a handful of descriptors per file reach the
         # driver's bin-packer instead of one per physical row group.
         row_groups = coalesce_row_groups(per_rg, self.coalesce_bytes)
+        self._profile.append(
+            (
+                fetched - entered,
+                filtered - fetched,
+                sized_at - filtered,
+                time.time() - sized_at,
+                metadata.num_row_groups,
+                len(per_rg),
+                sum(1 for chunk in per_rg if chunk.fully_matched),
+                len(row_groups),
+                leaves_read,
+                metadata.num_columns,
+                int(file_filter is not None),
+            )
+        )
         return ChunkedFile(file=file, row_groups=row_groups)
 
     @ray.method(num_returns="streaming")
@@ -1127,6 +1177,26 @@ class FooterReader:
                 buffer = []
         if buffer:
             yield buffer
+        profile, self._profile = self._profile, []
+        sums = [sum(column) for column in zip(*profile)] or [0] * 11
+        put_listing_profile(
+            "footer",
+            {
+                "call_s": time.time() - call_entered,
+                "files": len(profile),
+                "fetch_s": sums[0],
+                "filter_s": sums[1],
+                "sizing_s": sums[2],
+                "chunks_s": sums[3],
+                "row_groups": sums[4],
+                "kept": sums[5],
+                "fully_matched": sums[6],
+                "chunks": sums[7],
+                "leaves_read": max((p[8] for p in profile), default=0),
+                "leaves": max((p[9] for p in profile), default=0),
+                "filtered_files": sums[10],
+            },
+        )
         logger.debug(
             "FooterReader batch: %d files, %d row groups",
             len(files),

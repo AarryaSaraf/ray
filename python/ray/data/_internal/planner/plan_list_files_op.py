@@ -24,6 +24,7 @@ import numpy as np
 import pyarrow as pa
 
 import ray
+from ray._common.utils import env_integer
 from ray.data._internal.compute import TaskPoolStrategy
 from ray.data._internal.datasource_v2.common.listing_utils import (
     list_files_for_each_block,
@@ -100,6 +101,16 @@ def plan_list_files_op(
     # single-prefix read N=1, so ListFiles becomes a (1,1) pool the sizer leaves
     # alone. TaskPool mode is unaffected in type (just a max-concurrency cap).
     num_list_tasks = _num_listing_tasks(len(op.paths), shuffle_config is None)
+    # Experiment only: one listing task for each prelisted block of files.
+    shard_prelisted = (
+        env_integer("RAY_DATA_LIST_FILES_SHARDS", 0) > 0
+        and op.prelisted_file_infos is not None
+        and shuffle_config is None
+        and not (partitioner is not None and partitioner.requires_global_input)
+    )
+    if shard_prelisted:
+        assert op.prelisted_file_infos is not None
+        num_list_tasks = max(1, len(op.prelisted_file_infos))
 
     transform_fns: List[MapTransformFn] = [
         BlockMapTransformFn(
@@ -148,6 +159,7 @@ def plan_list_files_op(
                 shuffle_config is None
                 and not (partitioner is not None and partitioner.requires_global_input)
             ),
+            shard_prelisted=shard_prelisted,
         ),
         data_context,
         name="ListFiles",
@@ -170,6 +182,7 @@ def _create_input_data_buffer(
     data_context: DataContext,
     *,
     should_parallelize: bool,
+    shard_prelisted: bool = False,
 ) -> InputDataBuffer:
     """Wrap root paths or retained file infos into listing-input RefBundles.
 
@@ -186,6 +199,15 @@ def _create_input_data_buffer(
             entries.append(BlockEntry(prelisted_block_ref, metadata))
         if not entries:
             return InputDataBuffer(data_context, input_data=[])
+        if shard_prelisted:
+            schema = BlockAccessor.for_block(op.prelisted_file_infos[0]).schema()
+            return InputDataBuffer(
+                data_context,
+                input_data=[
+                    RefBundle((entry,), owns_blocks=False, schema=schema)
+                    for entry in entries
+                ],
+            )
         return InputDataBuffer(
             data_context,
             input_data=[

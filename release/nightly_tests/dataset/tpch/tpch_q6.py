@@ -1,7 +1,13 @@
 import ray
 from ray.data.aggregate import Sum
 from ray.data.expressions import col
-from common import parse_tpch_args, load_table, to_f64, run_tpch_benchmark
+from common import (
+    parse_tpch_args,
+    load_table,
+    note_dataset,
+    to_f64,
+    run_tpch_benchmark,
+)
 
 
 def main(args):
@@ -30,6 +36,9 @@ def main(args):
         ds = ds.with_column(
             "revenue", to_f64(col("l_extendedprice")) * to_f64(col("l_discount"))
         )
+
+        # Experiment only: kept so that the harness can print the plans after the run.
+        note_dataset(ds)
 
         # Aggregate
         _ = ds.aggregate(Sum(on="revenue", alias_name="revenue"))
