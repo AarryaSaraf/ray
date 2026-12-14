@@ -1,4 +1,7 @@
 import argparse
+import os
+import time
+import traceback
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -107,11 +110,22 @@ def parse_tpch_args(description: str = "TPC-H Benchmark") -> argparse.Namespace:
     return parser.parse_args()
 
 
+# Blog benchmark only: the tables that have a sorted copy and the column each is
+# sorted by (lineitem by l_shipdate, orders by o_orderdate, part by p_name), and the
+# layout that load_table reads now.
+SORTED_TABLES = {"lineitem": "column10", "orders": "column4", "part": "column1"}
+_layout = "normal"
+
+
 def load_table(
     table_name: str,
     scale_factor: int,
     base_uri: str = "s3://ray-benchmark-data/tpch/parquet",
 ) -> ray.data.Dataset:
+    # Blog benchmark only: in the "sorted" layout, the tables in SORTED_TABLES come
+    # from TPCH_SORTED_URI (the copy that make_sorted.py writes).
+    if _layout == "sorted" and table_name in SORTED_TABLES:
+        base_uri = os.environ["TPCH_SORTED_URI"]
     path = f"{base_uri}/sf{scale_factor}/{table_name}"
     ds = ray.data.read_parquet(path)
 
@@ -122,9 +136,62 @@ def load_table(
 
 
 def run_tpch_benchmark(name: str, benchmark_fn):
+    if os.environ.get("TPCH_CASES"):
+        return run_blog_cases(name, benchmark_fn)
     # This limit is ~2x the worst p90 observed in Ray 2.59.
     #
     # TODO: Ratchet it down as shuffle scalability improves.
     benchmark = Benchmark(max_sched_loop_duration_s=2)
     benchmark.run_fn(name, benchmark_fn)
     benchmark.write_result()
+
+
+def run_blog_cases(name: str, benchmark_fn):
+    """Blog benchmark only: run one query under several readers and data layouts.
+
+    TPCH_CASES lists the cases as reader:layout, for example
+    "v1:normal,v2:normal,v1:sorted,v2:sorted": reader v1 is the old Parquet reader and
+    v2 is Datasource V2; layout "normal" is the data as generated and "sorted" is the
+    sorted copy. Each round runs every case once; round i starts at case i, so
+    that no case always runs first or last. TPCH_REPEAT is the number of rounds, and
+    no round starts after TPCH_TIME_BUDGET_S seconds. A case that fails is reported
+    and the other cases still run.
+    """
+    global _layout
+    cases = [case.split(":") for case in os.environ["TPCH_CASES"].split(",")]
+    rounds = int(os.environ.get("TPCH_REPEAT", 1))
+    time_budget_s = float(os.environ.get("TPCH_TIME_BUDGET_S", "inf"))
+    # No scheduling loop limit: it would fail a slow run instead of reporting it.
+    benchmark = Benchmark(max_sched_loop_duration_s=None)
+    context = ray.data.DataContext.get_current()
+    started = time.time()
+    lines = []
+    try:
+        for round_number in range(rounds):
+            if round_number and time.time() - started > time_budget_s:
+                lines.append(
+                    f"blog stop {name} before round {round_number}: time budget passed"
+                )
+                break
+            first = round_number % len(cases)
+            for reader, layout in cases[first:] + cases[:first]:
+                context.use_datasource_v2 = reader == "v2"
+                _layout = layout
+                case = f"{name}_{reader}_{layout}_run{round_number}"
+                run_started = time.perf_counter()
+                try:
+                    benchmark.run_fn(case, benchmark_fn)
+                    outcome = "ok"
+                except Exception as error:
+                    traceback.print_exc()
+                    outcome = f"failed:{type(error).__name__}"
+                lines.append(
+                    f"blog run {name} reader={reader} layout={layout} "
+                    f"round={round_number} "
+                    f"seconds={time.perf_counter() - run_started:.2f} {outcome}"
+                )
+                print(lines[-1], flush=True)
+    finally:
+        benchmark.write_result()
+        # Again at the end, so that every run is in the tail of the log.
+        print("\n".join(lines), flush=True)
