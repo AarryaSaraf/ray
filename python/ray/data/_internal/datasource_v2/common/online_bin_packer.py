@@ -400,6 +400,8 @@ class OnlineBinPacker(FilePartitioner):
         fit_num_bins: Optional[int] = None,
         grow_num_bins: Optional[int] = None,
         min_bin_bytes: int = 1,
+        small_read_bytes: Optional[int] = None,
+        small_read_bin_bytes: int = 0,
     ):
         # ``max_bin_bytes`` doubles as the "file turns heavy" isolate threshold.
         self._cap = max_bin_bytes
@@ -414,7 +416,15 @@ class OnlineBinPacker(FilePartitioner):
         # for the budget to be ``max_bin_bytes`` whatever follows.
         self._fit_num_bins = fit_num_bins or 0
         self._min_bin_bytes = min_bin_bytes
-        self._held_items: Optional[List[BinItem]] = [] if fit_num_bins else None
+        # Experiment only, "small read": a listing that ends before it has shown
+        # ``small_read_bytes`` is packed into ``small_read_bin_bytes`` bins, any
+        # other into ``max_bin_bytes`` bins. Rows are held back only until the
+        # listing has shown ``small_read_bytes``.
+        self._small_read_bytes = small_read_bytes or 0
+        self._small_read_bin_bytes = small_read_bin_bytes
+        self._held_items: Optional[List[BinItem]] = (
+            [] if fit_num_bins or small_read_bytes else None
+        )
         self._held_bytes = 0
         # Experiment only, "grow": a bin opened once the listing has shown B bytes
         # gets B / ``grow_num_bins``, kept within [min_bin_bytes, max_bin_bytes].
@@ -457,19 +467,31 @@ class OnlineBinPacker(FilePartitioner):
         self._bins_opened += 1
         return cap
 
-    def _release_held_items(self) -> None:
-        # Settle the "fit" budget from the bytes seen so far and place what was held.
+    def _hold_limit_bytes(self) -> int:
+        # Held bytes at which the bin budget is settled whatever follows.
+        return self._small_read_bytes or self._fit_num_bins * self._cap
+
+    def _release_held_items(self, listing_ended: bool) -> None:
+        # Settle the bin budget from the bytes seen so far and place what was held.
         held = self._held_items
-        assert held is not None and self._fit_num_bins
-        self._cap = min(
-            self._cap,
-            max(self._min_bin_bytes, math.ceil(self._held_bytes / self._fit_num_bins)),
-        )
+        assert held is not None
+        if self._small_read_bytes:
+            if listing_ended and self._held_bytes < self._small_read_bytes:
+                self._cap = min(self._cap, self._small_read_bin_bytes)
+        else:
+            assert self._fit_num_bins
+            self._cap = min(
+                self._cap,
+                max(
+                    self._min_bin_bytes,
+                    math.ceil(self._held_bytes / self._fit_num_bins),
+                ),
+            )
         self._held_items = None
         logger.info(
-            "OnlineBinPacker fit: %d bytes held, %d bins wanted, bin budget %d",
+            "OnlineBinPacker: %d bytes held, listing ended %s, bin budget %d",
             self._held_bytes,
-            self._fit_num_bins,
+            listing_ended,
             self._cap,
         )
         for item in held:
@@ -488,8 +510,8 @@ class OnlineBinPacker(FilePartitioner):
                 continue
             self._held_items.append(item)
             self._held_bytes += item.size_bytes
-            if self._held_bytes >= self._fit_num_bins * self._cap:
-                self._release_held_items()
+            if self._held_bytes >= self._hold_limit_bytes():
+                self._release_held_items(listing_ended=False)
 
     def _units(self, item: BinItem) -> List[int]:
         # The boundaries an item may be cut between, as unit sizes. A splittable
@@ -572,7 +594,7 @@ class OnlineBinPacker(FilePartitioner):
         # Flush everything still open, heavy bins first so they drain ahead of the
         # shared ones.
         if self._held_items is not None:
-            self._release_held_items()
+            self._release_held_items(listing_ended=True)
         self._heavy.flush()
         self._shared.flush()
 

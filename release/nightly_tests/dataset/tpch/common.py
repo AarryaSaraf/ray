@@ -278,6 +278,9 @@ _SIZINGS = {
     "first_all": {"SMALL_BYTES": 128 * _MIB, "BINS_PER_CPU": 1},
     "grow": {"GROW_MIN_BYTES": 128 * _MIB, "BINS_PER_CPU": 0.25},
     "fit": {"FIT_MIN_BYTES": 128 * _MIB, "BINS_PER_CPU": 1},
+    "small32": {"SMALL_READ_BYTES_PER_CPU": 32 * _MIB},
+    "small64": {"SMALL_READ_BYTES_PER_CPU": 64 * _MIB},
+    "small128": {"SMALL_READ_BYTES_PER_CPU": 128 * _MIB},
 }
 _SIZING_SWITCHES = sorted({key for sizing in _SIZINGS.values() for key in sizing})
 

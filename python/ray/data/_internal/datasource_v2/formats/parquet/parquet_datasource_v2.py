@@ -551,19 +551,37 @@ def make_row_group_bin_packer(
     #   the minimum and no more than the usual size.
     #   grow: as fit, but on the bytes listed so far when the task is opened, so
     #   no task waits for the listing to end.
+    #   small read: a listing smaller than (bytes per CPU x CPUs) gets tasks of the
+    #   small-read size, any other the usual size; tasks wait only until the
+    #   listing has shown that many bytes.
     small_bin_bytes = env_integer("RAY_DATA_PARQUET_BIN_PACKING_SMALL_BYTES", 0)
     fit_min_bin_bytes = env_integer("RAY_DATA_PARQUET_BIN_PACKING_FIT_MIN_BYTES", 0)
     grow_min_bin_bytes = env_integer("RAY_DATA_PARQUET_BIN_PACKING_GROW_MIN_BYTES", 0)
+    small_read_bytes_per_cpu = env_integer(
+        "RAY_DATA_PARQUET_BIN_PACKING_SMALL_READ_BYTES_PER_CPU", 0
+    )
+    small_read_bin_bytes = env_integer(
+        "RAY_DATA_PARQUET_BIN_PACKING_SMALL_READ_BIN_BYTES", 128 * MiB
+    )
     bins_per_cpu = env_float("RAY_DATA_PARQUET_BIN_PACKING_BINS_PER_CPU", 1.0)
     num_cpu_bins = 0
-    if small_bin_bytes or fit_min_bin_bytes or grow_min_bin_bytes:
+    small_read_bytes = 0
+    if (
+        small_bin_bytes
+        or fit_min_bin_bytes
+        or grow_min_bin_bytes
+        or small_read_bytes_per_cpu
+    ):
         import ray
 
-        num_cpu_bins = max(1, int(bins_per_cpu * ray.cluster_resources().get("CPU", 1)))
+        num_cpus = ray.cluster_resources().get("CPU", 1)
+        num_cpu_bins = max(1, int(bins_per_cpu * num_cpus))
+        small_read_bytes = int(small_read_bytes_per_cpu * num_cpus)
     logger.debug(
         "OnlineBinPacker(max_bin_bytes=%d, max_shared_open_bins=%d, "
         "split_coalesced=%s, isolate_heavy_files=%s, small_bin_bytes=%d, "
-        "fit_min_bin_bytes=%d, grow_min_bin_bytes=%d, num_cpu_bins=%d)",
+        "fit_min_bin_bytes=%d, grow_min_bin_bytes=%d, num_cpu_bins=%d, "
+        "small_read_bytes=%d, small_read_bin_bytes=%d)",
         max_bin_bytes,
         max_shared_open_bins,
         split_coalesced,
@@ -572,6 +590,8 @@ def make_row_group_bin_packer(
         fit_min_bin_bytes,
         grow_min_bin_bytes,
         num_cpu_bins,
+        small_read_bytes,
+        small_read_bin_bytes,
     )
     return OnlineBinPacker(
         max_bin_bytes=max_bin_bytes,
@@ -583,4 +603,6 @@ def make_row_group_bin_packer(
         fit_num_bins=num_cpu_bins if fit_min_bin_bytes else None,
         grow_num_bins=num_cpu_bins if grow_min_bin_bytes else None,
         min_bin_bytes=max(1, fit_min_bin_bytes, grow_min_bin_bytes),
+        small_read_bytes=small_read_bytes or None,
+        small_read_bin_bytes=small_read_bin_bytes,
     )
