@@ -134,6 +134,19 @@ def _chunked_file_to_manifest(chunked_file: ChunkedFile) -> FileManifest:
     )
 
 
+def _chunked_files_to_manifest(chunked_files: List[ChunkedFile]) -> FileManifest:
+    """Experiment only: the listing rows of several files as one manifest."""
+    paths, sizes, chunk_metadatas = [], [], []
+    for chunked_file in chunked_files:
+        n = len(chunked_file.row_groups)
+        paths.extend([chunked_file.file.path] * n)
+        sizes.extend([chunked_file.file.size] * n)
+        chunk_metadatas.extend(run.to_metadata() for run in chunked_file.row_groups)
+    return FileManifest.construct_manifest(
+        paths=paths, sizes=sizes, chunk_metadatas=chunk_metadatas
+    )
+
+
 def _shuffle_row_group_runs(
     manifests: Iterable[FileManifest],
     *,
@@ -284,6 +297,10 @@ class FooterFileIndexer(NonSamplingFileIndexer):
         # Experiment only: read footers in plain tasks instead of a pool of actors.
         self._footers_in_tasks = env_bool("RAY_DATA_PARQUET_FOOTER_TASKS", False)
         self._footer_task_cpus = env_float("RAY_DATA_PARQUET_FOOTER_TASK_CPUS", 1.0)
+        # Experiment only: emit one manifest a footer result instead of one a file.
+        self._manifest_per_result = env_bool(
+            "RAY_DATA_PARQUET_LISTING_MANIFEST_PER_RESULT", False
+        )
 
     @override
     def with_read_schema(self, schema: pa.Schema) -> "FooterFileIndexer":
@@ -485,6 +502,9 @@ class FooterFileIndexer(NonSamplingFileIndexer):
 
         # Experiment only: when each part of the listing happened, printed to the log.
         marks = {"entered": time.time()}
+        # Experiment only: where this generator's time went, printed when it ends.
+        spent = {"waiting": 0.0, "fetching": 0.0, "manifests": 0.0, "yielded": 0.0}
+        manifests_out = 0
         files_done = 0
         delivered_fully_matched_rows = 0
         # A bounded window keeps listing roughly demand-driven (matters under a
@@ -494,12 +514,26 @@ class FooterFileIndexer(NonSamplingFileIndexer):
             pool, self._batches(file_infos), submit, window=window
         ):
             marks.setdefault("first window dispatched", time.time())
+            waiting_since = time.time()
             for ref in gen:  # blocks until this generator's next result lands
+                fetching_since = time.time()
+                spent["waiting"] += fetching_since - waiting_since
                 # Actor results, so they may be unpickled inside the guard. Fetch
                 # before yielding so the consumer doesn't run with the flag lifted.
                 with allow_unsafe_unpickling():
                     chunked_files = ray.get(ref)
+                spent["fetching"] += time.time() - fetching_since
                 marks.setdefault("first footer back", time.time())
+                if self._manifest_per_result and limit is None:
+                    files_done += len(chunked_files)
+                    building_since = time.time()
+                    manifest = _chunked_files_to_manifest(chunked_files)
+                    yielding_since = time.time()
+                    spent["manifests"] += yielding_since - building_since
+                    yield manifest
+                    spent["yielded"] += time.time() - yielding_since
+                    manifests_out += 1
+                    chunked_files = []
                 for chunked_file in chunked_files:
                     files_done += 1
                     if files_done in (1, 50, 100, 200, 500, 1000):
@@ -509,7 +543,13 @@ class FooterFileIndexer(NonSamplingFileIndexer):
                             + ", ".join(f"{k} {v:.2f}" for k, v in marks.items()),
                             flush=True,
                         )
-                    yield _chunked_file_to_manifest(chunked_file)
+                    building_since = time.time()
+                    manifest = _chunked_file_to_manifest(chunked_file)
+                    yielding_since = time.time()
+                    spent["manifests"] += yielding_since - building_since
+                    yield manifest
+                    spent["yielded"] += time.time() - yielding_since
+                    manifests_out += 1
                     if limit is not None:
                         # Count only fully-matched (exact-survivor) rows so
                         # stopping can never under-deliver under a filter.
@@ -522,6 +562,13 @@ class FooterFileIndexer(NonSamplingFileIndexer):
                     # Stop listing; abandoned in-flight generators are
                     # cancelled when the pool is killed.
                     return
+                waiting_since = time.time()
+        print(
+            f"listing spent: {files_done} files in {manifests_out} manifests, "
+            f"{time.time() - marks['entered']:.2f} s in all; "
+            + ", ".join(f"{k} {v:.2f}" for k, v in spent.items()),
+            flush=True,
+        )
 
     def _listed_partition_values(
         self, files: List[FileInfo]

@@ -2101,11 +2101,12 @@
 
 # Experiment only: round 19, TPC-H Q6 at scale factor 1000 with the new Parquet reader's
 # listing rotating between the runs of one job: "base" reads footers on 8 actors started
-# for the query (16 calls in flight); "tasks16" reads them in plain tasks, 16 in flight;
-# "tasks64" 64 in flight; "tasks64free" the same with tasks that hold no CPU;
-# "tasks64r10" the same returning ten files' footers an object; "nofooter" reads no
-# footers and makes every file one read task. One cold run and thirty warm runs a job,
-# five a setting; job "b" goes through them in reverse. Clusters as in round 17.
+# for the query; "tasks16" reads them in plain tasks; "results10" has a footer call
+# return its ten files as one object instead of ten; "blocks10" also emits them as one
+# listing block instead of ten; "tasks_blocks10" is "tasks16" and "blocks10" together;
+# "nofooter" reads no footers and makes every file one read task. One cold run and
+# thirty warm runs a job, five a setting; job "b" goes through them in reverse.
+# Clusters as in round 17.
 - name: "tpch_r19_{{variant}}"
   python: "3.11"
   group: data-tpch
@@ -2113,12 +2114,12 @@
   matrix:
     setup:
       variant: [multi_q6_a]
-      rotation: ["base,tasks16,tasks64,tasks64free,tasks64r10,nofooter"]
+      rotation: ["base,tasks16,results10,blocks10,tasks_blocks10,nofooter"]
       compute: [fixed_size_all_to_all_32x_m5_compute.yaml]
     adjustments:
-      - with: {variant: multi_q6_b, rotation: "nofooter,tasks64r10,tasks64free,tasks64,tasks16,base", compute: fixed_size_all_to_all_32x_m5_compute.yaml}
-      - with: {variant: eight_q6_a, rotation: "base,tasks16,tasks64,tasks64free,tasks64r10,nofooter", compute: fixed_size_all_to_all_compute.yaml}
-      - with: {variant: eight_q6_b, rotation: "nofooter,tasks64r10,tasks64free,tasks64,tasks16,base", compute: fixed_size_all_to_all_compute.yaml}
+      - with: {variant: multi_q6_b, rotation: "nofooter,tasks_blocks10,blocks10,results10,tasks16,base", compute: fixed_size_all_to_all_32x_m5_compute.yaml}
+      - with: {variant: eight_q6_a, rotation: "base,tasks16,results10,blocks10,tasks_blocks10,nofooter", compute: fixed_size_all_to_all_compute.yaml}
+      - with: {variant: eight_q6_b, rotation: "nofooter,tasks_blocks10,blocks10,results10,tasks16,base", compute: fixed_size_all_to_all_compute.yaml}
 
   cluster:
     anyscale_sdk_2026: true
@@ -2130,6 +2131,7 @@
         TPCH_REPEAT: "31"
         TPCH_TIME_BUDGET_S: "3600"
         TPCH_REPORT_TASKS: "1"
+        RAY_DEDUP_LOGS: "0"
         TPCH_MAX_SCHED_LOOP_S: "60"
         RAY_max_direct_call_object_size: "8192"
         RAY_MAX_LIMIT_FROM_API_SERVER: "100000"
