@@ -2099,6 +2099,58 @@
     timeout: 10800
     script: python tpch/tpch_{{query}}.py --sf {{sf}}
 
+# Experiment only: round 25, which read task size suits the aggregate tests once
+# dictionary strings are sized from their distinct count (on in every job):
+# aggregate_groups_high_cardinality ("hc", group by l_suppkey and l_shipmode) and
+# aggregate_groups_low_cardinality ("lc", group by l_returnflag, l_shipinstruct and
+# l_shipmode), in-memory ("mem") and disk shuffle, on the nightly's 32 nodes. Each job
+# runs the query thirteen times (the first cold) and goes round 64 MiB, 256 MiB and the
+# 512 MiB default of estimated decoded data. Job "b" goes through them in reverse.
+- name: "agg_r25_{{variant}}"
+  python: "3.11"
+  frequency: manual
+  matrix:
+    setup:
+      variant: [hc_mem_a]
+      keys: ["column02 column14"]
+      disk: ["0"]
+      direct: ["8192"]
+      rotation: ["bin64,bin256,base"]
+    adjustments:
+      - with: {variant: hc_mem_b, keys: "column02 column14", disk: "0", direct: "8192", rotation: "base,bin256,bin64"}
+      - with: {variant: hc_disk_a, keys: "column02 column14", disk: "1", direct: "102400", rotation: "bin64,bin256,base"}
+      - with: {variant: hc_disk_b, keys: "column02 column14", disk: "1", direct: "102400", rotation: "base,bin256,bin64"}
+      - with: {variant: lc_mem_a, keys: "column08 column13 column14", disk: "0", direct: "8192", rotation: "bin64,bin256,base"}
+      - with: {variant: lc_mem_b, keys: "column08 column13 column14", disk: "0", direct: "8192", rotation: "base,bin256,bin64"}
+      - with: {variant: lc_disk_a, keys: "column08 column13 column14", disk: "1", direct: "102400", rotation: "bin64,bin256,base"}
+      - with: {variant: lc_disk_b, keys: "column08 column13 column14", disk: "1", direct: "102400", rotation: "base,bin256,bin64"}
+
+  cluster:
+    anyscale_sdk_2026: true
+    byod:
+      runtime_env:
+        RAY_DATA_ENABLE_DISK_SHUFFLE: "{{disk}}"
+        RAY_max_direct_call_object_size: "{{direct}}"
+        RAY_DATA_PARQUET_DISTINCT_FALLBACK: "1"
+        AGG_TPCH_HARNESS: "1"
+        TPCH_SIZING_ROTATION: "{{rotation}}"
+        TPCH_REPEAT: "13"
+        TPCH_TIME_BUDGET_S: "3600"
+        TPCH_REPORT_TASKS: "1"
+        RAY_DEDUP_LOGS: "0"
+        TPCH_MAX_SCHED_LOOP_S: "60"
+        RAY_MAX_LIMIT_FROM_API_SERVER: "100000"
+        RAY_MAX_LIMIT_FROM_DATA_SOURCE: "100000"
+        RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
+    cluster_compute: fixed_size_all_to_all_32x_m5_compute.yaml
+
+  run:
+    timeout: 7200
+    script: >
+      python groupby_benchmark.py --sf 1000 --aggregate
+      --group-by {{keys}}
+      --shuffle-strategy shuffle_v2 --num-partitions 500
+
 # Experiment only: round 24, aggregate_groups_high_cardinality (group by l_suppkey and
 # l_shipmode, mean of l_extendedprice) as the nightly runs it, with in-memory ("mem")
 # and disk shuffle, without ("asis") and with ("fix") dictionary strings sized from

@@ -309,7 +309,8 @@ _SIZING_SWITCHES = sorted({key for sizing in _SIZINGS.values() for key in sizing
 # matching rows could save); "tasks16_filtercols" is the same with footers in tasks.
 # Round 23, the high-cardinality aggregate test: "bin64" packs read tasks to 64 MiB of
 # estimated decoded data, as that test sets it; "noest64" packs them to 64 MiB of the
-# read columns' uncompressed bytes, as before the estimate.
+# read columns' uncompressed bytes, as before the estimate. Round 25: "bin256" packs them
+# to 256 MiB of estimated decoded data.
 _FOOTER_ACTORS = "RAY_DATA_PARQUET_FOOTER_NUM_ACTORS"
 _BY_UNCOMPRESSED = "RAY_DATA_PARQUET_SIZE_BY_UNCOMPRESSED"
 _BIN_BYTES = "RAY_DATA_PARQUET_BIN_PACKING_BYTES"
@@ -332,6 +333,7 @@ _RUN_SETTINGS = {
     "noest128": {_BY_UNCOMPRESSED: 1, _BIN_BYTES: 128 * _MIB},
     "noest512": {_BY_UNCOMPRESSED: 1},
     "bin64": {_BIN_BYTES: 64 * _MIB},
+    "bin256": {_BIN_BYTES: 256 * _MIB},
     "noest64": {_BY_UNCOMPRESSED: 1, _BIN_BYTES: 64 * _MIB},
     "tasks16": {_FOOTER_TASKS: 1},
     "results10": {_FOOTER_RESULTS: 10},
