@@ -101,12 +101,12 @@ def plan_list_files_op(
     # single-prefix read N=1, so ListFiles becomes a (1,1) pool the sizer leaves
     # alone. TaskPool mode is unaffected in type (just a max-concurrency cap).
     num_list_tasks = _num_listing_tasks(len(op.paths), shuffle_config is None)
-    # Experiment only: one listing task for each prelisted block of files.
+    # Experiment only: one listing task for each prelisted block of files, each
+    # packing its own read tasks, also for a partitioner that asks for one task.
     shard_prelisted = (
         env_integer("RAY_DATA_LIST_FILES_SHARDS", 0) > 0
         and op.prelisted_file_infos is not None
         and shuffle_config is None
-        and not (partitioner is not None and partitioner.requires_global_input)
     )
     if shard_prelisted:
         assert op.prelisted_file_infos is not None

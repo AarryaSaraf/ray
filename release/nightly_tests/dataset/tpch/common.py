@@ -300,7 +300,10 @@ _SIZING_SWITCHES = sorted({key for sizing in _SIZINGS.values() for key in sizing
 # the footers in plain tasks and packing its own read tasks; "noprune" keeps every row
 # group without testing its statistics against the filter; "nofusion" keeps the read
 # its own operator; "reserve10" lets an operator reserve a tenth of the cluster's
-# resources between them instead of half.
+# resources between them instead of half. Round 21, Q6, all with footers in plain
+# tasks: "coalesce64" and "coalesce128" merge a file's neighbouring row groups into read
+# units of that many MiB of estimated decoded data ("coalesce128_actors" with the 8
+# actors instead); "shards8_coalesce128" is both changes.
 _FOOTER_ACTORS = "RAY_DATA_PARQUET_FOOTER_NUM_ACTORS"
 _BY_UNCOMPRESSED = "RAY_DATA_PARQUET_SIZE_BY_UNCOMPRESSED"
 _BIN_BYTES = "RAY_DATA_PARQUET_BIN_PACKING_BYTES"
@@ -312,6 +315,7 @@ _FOOTER_INFLIGHT = "RAY_DATA_PARQUET_FOOTER_MAX_INFLIGHT_BATCHES"
 _LIST_SHARDS = "RAY_DATA_LIST_FILES_SHARDS"
 _NO_PRUNING = "RAY_DATA_PARQUET_LISTING_NO_RG_PRUNING"
 _NO_FUSION = "RAY_DATA_NO_READ_FUSION"
+_COALESCE = "RAY_DATA_PARQUET_FOOTER_COALESCE_BYTES"
 _RUN_SETTINGS = {
     "v1": {"use_datasource_v2": False},
     "footer32": {_FOOTER_ACTORS: 32},
@@ -331,6 +335,14 @@ _RUN_SETTINGS = {
     "noprune": {_NO_PRUNING: 1},
     "nofusion": {_NO_FUSION: 1},
     "reserve10": {"op_resource_reservation_ratio": 0.1},
+    "coalesce64": {_FOOTER_TASKS: 1, _COALESCE: 64 * _MIB},
+    "coalesce128": {_FOOTER_TASKS: 1, _COALESCE: 128 * _MIB},
+    "coalesce128_actors": {_COALESCE: 128 * _MIB},
+    "shards8_coalesce128": {
+        _LIST_SHARDS: 8,
+        _FOOTER_TASKS: 1,
+        _COALESCE: 128 * _MIB,
+    },
 }
 _RUN_ENV = (
     _FOOTER_ACTORS,
@@ -344,6 +356,7 @@ _RUN_ENV = (
     _LIST_SHARDS,
     _NO_PRUNING,
     _NO_FUSION,
+    _COALESCE,
 )
 _CONTEXT_FIELDS = (
     "use_datasource_v2",
@@ -512,18 +525,20 @@ def run_tpch_benchmark(name: str, benchmark_fn, repeat: int = 1, report_tasks=Fa
             # tail of the log and has dropped the last lines of some jobs.
             try:
                 report += listing_profile(case)
-                # Once a setting: the plans do not change between its runs.
-                if rotation and run < len(rotation):
+                if os.environ.get("TPCH_PLANS") == "1" and run < len(rotation):
                     report += plan_report(case)
             except Exception as error:
                 report.append(f"profile {case}: failed: {error!r}")
             print("\n".join(report), flush=True)
             reports += report
-            read_lines += [
+            kept = [
                 line
                 for line in report
                 if any(part in line for part in _KEPT_LINE_PARTS)
             ]
+            read_lines += [line for line in kept if not line.startswith("p")]
+            # The job log loses lines when it is long; the result file does not.
+            benchmark.result.setdefault(case, {})["report"] = kept
     benchmark.write_result()
     print("\n".join(run_lines), flush=True)
     seconds = {
