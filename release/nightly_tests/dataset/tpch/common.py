@@ -1,11 +1,15 @@
 import argparse
+import json
 import os
+import subprocess
+import sys
+import tempfile
 import time
-import traceback
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import ray
+from ray._private.internal_api import get_memory_info_reply, get_state_from_address
 from ray.data.datatype import DataType
 from ray.data.expressions import udf
 from benchmark import Benchmark
@@ -146,6 +150,35 @@ def run_tpch_benchmark(name: str, benchmark_fn):
     benchmark.write_result()
 
 
+def _object_store_used_gb() -> float:
+    state = get_state_from_address(ray.get_runtime_context().gcs_address)
+    used = get_memory_info_reply(state).store_stats.object_store_bytes_used
+    return used / 2**30
+
+
+def _run_one_blog_case(name: str, benchmark_fn, reader: str, layout: str, label: str):
+    """Run one case once in this process and write its metrics."""
+    global _layout
+    ray.data.DataContext.get_current().use_datasource_v2 = reader == "v2"
+    _layout = layout
+    # The driver of the run before this one has just exited. Wait for the cluster to
+    # drop that driver's objects, and record what is still there.
+    deadline = time.time() + 120
+    while _object_store_used_gb() > 1 and time.time() < deadline:
+        time.sleep(2)
+    used_at_start_gb = round(_object_store_used_gb(), 2)
+
+    def fn():
+        return {**benchmark_fn(), "object_store_used_at_start_gb": used_at_start_gb}
+
+    # No scheduling loop limit: it would fail a slow run instead of reporting it.
+    benchmark = Benchmark(max_sched_loop_duration_s=None)
+    try:
+        benchmark.run_fn(f"{name}_{reader}_{layout}_{label}", fn)
+    finally:
+        benchmark.write_result()
+
+
 def run_blog_cases(name: str, benchmark_fn):
     """Blog benchmark only: run one query under several readers and data layouts.
 
@@ -156,17 +189,51 @@ def run_blog_cases(name: str, benchmark_fn):
     that no case always runs first or last. TPCH_REPEAT is the number of rounds, and
     no round starts after TPCH_TIME_BUDGET_S seconds. A case that fails is reported
     and the other cases still run.
+
+    Every run is a separate driver process (this script again, with TPCH_ONE_CASE
+    set), because a driver that runs a query twice still holds objects of the first
+    run during the second: the cluster frees a driver's objects when it exits, so
+    every run starts with an empty object store. One run before the first round is
+    not reported; it absorbs what only the first run on a new cluster pays.
     """
-    global _layout
+    one_case = os.environ.get("TPCH_ONE_CASE")
+    if one_case:
+        return _run_one_blog_case(name, benchmark_fn, *one_case.split(":"))
     cases = [case.split(":") for case in os.environ["TPCH_CASES"].split(",")]
     rounds = int(os.environ.get("TPCH_REPEAT", 1))
     time_budget_s = float(os.environ.get("TPCH_TIME_BUDGET_S", "inf"))
-    # No scheduling loop limit: it would fail a slow run instead of reporting it.
-    benchmark = Benchmark(max_sched_loop_duration_s=None)
-    context = ray.data.DataContext.get_current()
+    address = ray.get_runtime_context().gcs_address
     started = time.time()
-    lines = []
+    results, lines = {}, []
+
+    def run(reader: str, layout: str, label: str) -> str:
+        case = f"{name}_{reader}_{layout}_{label}"
+        with tempfile.TemporaryDirectory() as directory:
+            output = os.path.join(directory, "result.json")
+            env = dict(
+                os.environ,
+                TPCH_ONE_CASE=f"{reader}:{layout}:{label}",
+                TEST_OUTPUT_JSON=output,
+                RAY_ADDRESS=address,
+            )
+            code = subprocess.run(sys.orig_argv, env=env).returncode
+            metrics = {}
+            if os.path.exists(output):
+                with open(output) as f:
+                    metrics = json.load(f).get(case, {})
+        if label != "warmup":
+            results[case] = metrics
+        outcome = "ok" if code == 0 and "time" in metrics else f"failed:exit{code}"
+        return (
+            f"blog run {name} reader={reader} layout={layout} round={label} "
+            f"seconds={metrics.get('time', float('nan')):.2f} "
+            f"spilled_gb={metrics.get('object_store_spilled_total_gb', float('nan')):.0f} "
+            f"used_at_start_gb={metrics.get('object_store_used_at_start_gb', float('nan')):.2f} "
+            f"{outcome}"
+        )
+
     try:
+        print(run(*cases[0], "warmup"), flush=True)
         for round_number in range(rounds):
             if round_number and time.time() - started > time_budget_s:
                 lines.append(
@@ -175,23 +242,10 @@ def run_blog_cases(name: str, benchmark_fn):
                 break
             first = round_number % len(cases)
             for reader, layout in cases[first:] + cases[:first]:
-                context.use_datasource_v2 = reader == "v2"
-                _layout = layout
-                case = f"{name}_{reader}_{layout}_run{round_number}"
-                run_started = time.perf_counter()
-                try:
-                    benchmark.run_fn(case, benchmark_fn)
-                    outcome = "ok"
-                except Exception as error:
-                    traceback.print_exc()
-                    outcome = f"failed:{type(error).__name__}"
-                lines.append(
-                    f"blog run {name} reader={reader} layout={layout} "
-                    f"round={round_number} "
-                    f"seconds={time.perf_counter() - run_started:.2f} {outcome}"
-                )
+                lines.append(run(reader, layout, f"run{round_number}"))
                 print(lines[-1], flush=True)
     finally:
-        benchmark.write_result()
+        with open(os.environ.get("TEST_OUTPUT_JSON", "./result.json"), "w") as f:
+            json.dump(results, f)
         # Again at the end, so that every run is in the tail of the log.
         print("\n".join(lines), flush=True)
