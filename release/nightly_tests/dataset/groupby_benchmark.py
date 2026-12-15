@@ -1,6 +1,8 @@
 import argparse
 import json
 import math
+import os
+import sys
 import time
 
 import pyarrow as pa
@@ -115,6 +117,18 @@ def main(args):
     # 1.5 is ~2x the p90 scheduling loop duration observed on Ray 2.59.
     #
     # TODO: Ratchet this down as we improve scheduling loop overhead.
+    if os.environ.get("AGG_TPCH_HARNESS") == "1":
+        # Experiment only: repeat the case under the TPC-H harness, which rotates
+        # read task sizings between runs and reports each operator's tasks.
+        sys.path.insert(
+            0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tpch")
+        )
+        from common import run_tpch_benchmark
+
+        run_tpch_benchmark(
+            "agg", _make_benchmark_fn(args, get_consume_fn(args), {}), report_tasks=True
+        )
+        return
     benchmark = Benchmark(max_sched_loop_duration_s=1.5)
     if args.aggs:
         failed = []
