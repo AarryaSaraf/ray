@@ -1749,3 +1749,25 @@
   run:
     timeout: 7200
     script: python tpch/wide_rows.py --sf 1000 --dest s3://ray-data-write-benchmark/blog-dsv2-tpch
+
+# The first 240 files of TPC-H lineitem rewritten as about 3 million files of 480
+# rows; see tpch/many_files.py. Datasource V2 once, then the old Parquet reader
+# once, which keeps every file in the driver's memory and is expected to run out of
+# it on the 8 GiB head node of blog_small_head_compute.yaml.
+- name: "blog_many_files_sf1000"
+  python: "3.11"
+  group: data-tpch
+  frequency: manual
+
+  cluster:
+    anyscale_sdk_2026: true
+    byod:
+      python_depset: torch_cu128_data_joins_py3.11.lock
+      runtime_env:
+        RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
+        MANY_FILES_TIME_LIMIT_S: "3600"
+    cluster_compute: blog_small_head_compute.yaml
+
+  run:
+    timeout: 10800
+    script: python tpch/many_files.py --sf 1000 --dest s3://ray-data-write-benchmark/blog-dsv2-tpch --source-files 240

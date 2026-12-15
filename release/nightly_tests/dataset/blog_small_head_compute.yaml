@@ -1,0 +1,23 @@
+# Blog benchmark only (tpch/many_files.py): a head node with 8 GiB of memory, a
+# quarter of the usual m5.2xlarge, so that a driver that keeps every file in memory
+# runs out of it at about 3 million files instead of 12 million.
+cloud: {{env["ANYSCALE_CLOUD_NAME"]}}
+
+advanced_instance_config:
+    BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            DeleteOnTermination: true
+            VolumeSize: 512
+
+head_node:
+    instance_type: c5.xlarge
+    # No tasks on the head node: its memory is the driver's.
+    resources:
+        CPU: 0
+
+worker_nodes:
+    - instance_type: m5.4xlarge
+      min_nodes: 8
+      max_nodes: 8
+      market_type: ON_DEMAND
