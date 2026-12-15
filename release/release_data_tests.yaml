@@ -2099,14 +2099,15 @@
     timeout: 10800
     script: python tpch/tpch_{{query}}.py --sf {{sf}}
 
-# Experiment only: round 23, aggregate_groups_high_cardinality (group by l_suppkey and
+# Experiment only: round 24, aggregate_groups_high_cardinality (group by l_suppkey and
 # l_shipmode, mean of l_extendedprice) as the nightly runs it, with in-memory ("mem")
 # and disk shuffle, without ("asis") and with ("fix") dictionary strings sized from
 # their distinct count. Each job runs the query ten times (the first cold) and goes
 # round three read task sizings: "bin64" is 64 MiB of estimated decoded data, as the
 # nightly sets it; "noest64" is 64 MiB of uncompressed bytes, as before the estimate;
-# "base" is the 512 MiB default. Job "b" goes through them in reverse.
-- name: "agg_hc_r23_{{variant}}"
+# "base" is the 512 MiB default. Job "b" goes through them in reverse. Round 24 runs on
+# the 32 nodes of the nightly; round 23 ran on 8.
+- name: "agg_hc_r24_{{variant}}"
   python: "3.11"
   frequency: manual
   matrix:
@@ -2142,7 +2143,7 @@
         RAY_MAX_LIMIT_FROM_API_SERVER: "100000"
         RAY_MAX_LIMIT_FROM_DATA_SOURCE: "100000"
         RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
-    cluster_compute: fixed_size_all_to_all_compute.yaml
+    cluster_compute: fixed_size_all_to_all_32x_m5_compute.yaml
 
   run:
     timeout: 7200
