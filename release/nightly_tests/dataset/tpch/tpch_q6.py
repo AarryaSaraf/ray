@@ -1,7 +1,10 @@
+import os
+
 import ray
 from ray.data.aggregate import Sum
 from ray.data.expressions import col
 from common import (
+    Q6_SUM_DISCOUNT,
     parse_tpch_args,
     load_table,
     note_dataset,
@@ -33,9 +36,13 @@ def main(args):
         )
 
         # Calculate revenue
-        ds = ds.with_column(
-            "revenue", to_f64(col("l_extendedprice")) * to_f64(col("l_discount"))
-        )
+        if os.environ.get(Q6_SUM_DISCOUNT) == "1":
+            # Experiment only: an answer that needs just the filter columns.
+            ds = ds.with_column("revenue", to_f64(col("l_discount")))
+        else:
+            ds = ds.with_column(
+                "revenue", to_f64(col("l_extendedprice")) * to_f64(col("l_discount"))
+            )
 
         # Experiment only: kept so that the harness can print the plans after the run.
         note_dataset(ds)

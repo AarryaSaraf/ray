@@ -2099,6 +2099,52 @@
     timeout: 10800
     script: python tpch/tpch_{{query}}.py --sf {{sf}}
 
+# Experiment only: round 22, TPC-H Q6, how much of the read is the one column that is
+# not in the filter: "base" and "tasks16" (footers in plain tasks) run Q6 as it is,
+# "filtercols" and "tasks16_filtercols" sum l_discount instead of the revenue, so that
+# l_extendedprice is never read; "v1" is Q6 as it is on the previous reader. One cold
+# run and fifty warm runs a job, ten a setting; job "b" goes through them in reverse.
+# Clusters as in round 20.
+- name: "tpch_r22_{{variant}}"
+  python: "3.11"
+  group: data-tpch
+  frequency: manual
+  matrix:
+    setup:
+      variant: [multi_q6_a]
+      rotation: ["base,tasks16,filtercols,tasks16_filtercols,v1"]
+      compute: [fixed_size_all_to_all_32x_m5_compute.yaml]
+      sf: ["1000"]
+    adjustments:
+      - with: {variant: multi_q6_b, rotation: "v1,tasks16_filtercols,filtercols,tasks16,base", compute: fixed_size_all_to_all_32x_m5_compute.yaml, sf: "1000"}
+      - with: {variant: eight_q6_a, rotation: "base,tasks16,filtercols,tasks16_filtercols,v1", compute: fixed_size_all_to_all_compute.yaml, sf: "1000"}
+      - with: {variant: eight_q6_b, rotation: "v1,tasks16_filtercols,filtercols,tasks16,base", compute: fixed_size_all_to_all_compute.yaml, sf: "1000"}
+      - with: {variant: single_q6_a, rotation: "base,tasks16,filtercols,tasks16_filtercols,v1", compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+      - with: {variant: single_q6_b, rotation: "v1,tasks16_filtercols,filtercols,tasks16,base", compute: fixed_size_single_m5_compute.yaml, sf: "100"}
+
+  cluster:
+    anyscale_sdk_2026: true
+    byod:
+      python_depset: torch_cu128_data_joins_py3.11.lock
+      runtime_env:
+        RAY_DATA_ENABLE_DISK_SHUFFLE: "0"
+        RAY_DATA_SHUFFLE_REDUCE_PLAIN_WORKERS: "1"
+        TPCH_SIZING_ROTATION: "{{rotation}}"
+        TPCH_REPEAT: "51"
+        TPCH_TIME_BUDGET_S: "3600"
+        TPCH_REPORT_TASKS: "1"
+        RAY_DEDUP_LOGS: "0"
+        TPCH_MAX_SCHED_LOOP_S: "60"
+        RAY_max_direct_call_object_size: "8192"
+        RAY_MAX_LIMIT_FROM_API_SERVER: "100000"
+        RAY_MAX_LIMIT_FROM_DATA_SOURCE: "100000"
+        RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
+    cluster_compute: "{{compute}}"
+
+  run:
+    timeout: 10800
+    script: python tpch/tpch_q6.py --sf {{sf}}
+
 # Experiment only: round 21, TPC-H Q6 again, rotating between the runs of one job:
 # "base" is the new Parquet reader as it is; "tasks16" reads footers in plain tasks;
 # "shards8" and "shards32" also list the files at planning and give the listing 8 or 32

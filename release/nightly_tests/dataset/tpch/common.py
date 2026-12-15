@@ -303,7 +303,10 @@ _SIZING_SWITCHES = sorted({key for sizing in _SIZINGS.values() for key in sizing
 # resources between them instead of half. Round 21, Q6, all with footers in plain
 # tasks: "coalesce64" and "coalesce128" merge a file's neighbouring row groups into read
 # units of that many MiB of estimated decoded data ("coalesce128_actors" with the 8
-# actors instead); "shards8_coalesce128" is both changes.
+# actors instead); "shards8_coalesce128" is both changes. Round 22, Q6: "filtercols"
+# sums l_discount instead of the revenue, so the read takes only the three filter
+# columns and never touches l_extendedprice (the most that decoding it only for
+# matching rows could save); "tasks16_filtercols" is the same with footers in tasks.
 _FOOTER_ACTORS = "RAY_DATA_PARQUET_FOOTER_NUM_ACTORS"
 _BY_UNCOMPRESSED = "RAY_DATA_PARQUET_SIZE_BY_UNCOMPRESSED"
 _BIN_BYTES = "RAY_DATA_PARQUET_BIN_PACKING_BYTES"
@@ -316,6 +319,7 @@ _LIST_SHARDS = "RAY_DATA_LIST_FILES_SHARDS"
 _NO_PRUNING = "RAY_DATA_PARQUET_LISTING_NO_RG_PRUNING"
 _NO_FUSION = "RAY_DATA_NO_READ_FUSION"
 _COALESCE = "RAY_DATA_PARQUET_FOOTER_COALESCE_BYTES"
+Q6_SUM_DISCOUNT = "TPCH_Q6_SUM_DISCOUNT"
 _RUN_SETTINGS = {
     "v1": {"use_datasource_v2": False},
     "footer32": {_FOOTER_ACTORS: 32},
@@ -335,6 +339,8 @@ _RUN_SETTINGS = {
     "noprune": {_NO_PRUNING: 1},
     "nofusion": {_NO_FUSION: 1},
     "reserve10": {"op_resource_reservation_ratio": 0.1},
+    "filtercols": {Q6_SUM_DISCOUNT: 1},
+    "tasks16_filtercols": {_FOOTER_TASKS: 1, Q6_SUM_DISCOUNT: 1},
     "coalesce64": {_FOOTER_TASKS: 1, _COALESCE: 64 * _MIB},
     "coalesce128": {_FOOTER_TASKS: 1, _COALESCE: 128 * _MIB},
     "coalesce128_actors": {_COALESCE: 128 * _MIB},
@@ -357,6 +363,7 @@ _RUN_ENV = (
     _NO_PRUNING,
     _NO_FUSION,
     _COALESCE,
+    Q6_SUM_DISCOUNT,
 )
 _CONTEXT_FIELDS = (
     "use_datasource_v2",
@@ -459,7 +466,10 @@ def set_sizing(sizing: str):
         f"run settings {sizing}: v2={context.use_datasource_v2} "
         f"disk_shuffle={context.use_disk_based_hash_shuffle} "
         f"reservation={context.op_resource_reservation_ratio} "
-        + " ".join(f"{v[9:]}={os.environ.get(v, 'default')}" for v in _RUN_ENV),
+        + " ".join(
+            f"{v.replace('RAY_DATA_', '')}={os.environ.get(v, 'default')}"
+            for v in _RUN_ENV
+        ),
         flush=True,
     )
 
