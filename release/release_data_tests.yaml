@@ -1750,6 +1750,30 @@
     timeout: 7200
     script: python tpch/wide_rows.py --sf 1000 --dest s3://ray-data-write-benchmark/blog-dsv2-tpch
 
+# A synthetic table of 20 billion rows of nine numbers in 2,000 files (about
+# 1.3 TiB), one file in each day=dNNNN folder, ordered by id; see
+# tpch/synthetic_pushdown.py. Two queries run with both readers: the smallest and
+# largest value of every column, and the rows that are in one folder or below an
+# id. Only Datasource V2 answers them without reading the whole table.
+- name: "blog_synthetic_pushdown"
+  python: "3.11"
+  group: data-tpch
+  frequency: manual
+
+  cluster:
+    anyscale_sdk_2026: true
+    byod:
+      python_depset: torch_cu128_data_joins_py3.11.lock
+      runtime_env:
+        RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
+        TPCH_CASES: "v2:normal,v1:normal"
+        TPCH_REPEAT: "3"
+    cluster_compute: blog_8_node_compute.yaml
+
+  run:
+    timeout: 10800
+    script: python tpch/synthetic_pushdown.py --dest s3://ray-data-write-benchmark/blog-dsv2-tpch/synthetic --files 2000
+
 # The first 240 files of TPC-H lineitem rewritten as about 3 million files of 480
 # rows; see tpch/many_files.py. Datasource V2 once, then the old Parquet reader
 # once, which keeps every file in the driver's memory and is expected to run out of
