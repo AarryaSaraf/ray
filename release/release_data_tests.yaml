@@ -2099,6 +2099,58 @@
     timeout: 10800
     script: python tpch/tpch_{{query}}.py --sf {{sf}}
 
+# Experiment only: round 26, tpch_q22 as the nightly runs it (in-memory shuffle, 32
+# m5.4xlarge, read and map fused, 512 MiB read tasks), to compare the code of two
+# nightlies from one day's jobs. "asis" changes nothing; "fix" sizes dictionary strings
+# from their distinct count; "bin128" packs read tasks to 128 MiB of estimated decoded
+# data. Each job is one cold run and two warm runs on its own cluster.
+- name: "tpch_r26_{{variant}}"
+  python: "3.11"
+  group: data-tpch
+  frequency: manual
+  matrix:
+    setup:
+      variant: [asis_a]
+      fix: ["0"]
+      bin: ["536870912"]
+    adjustments:
+      - with: {variant: asis_b, fix: "0", bin: "536870912"}
+      - with: {variant: asis_c, fix: "0", bin: "536870912"}
+      - with: {variant: asis_d, fix: "0", bin: "536870912"}
+      - with: {variant: asis_e, fix: "0", bin: "536870912"}
+      - with: {variant: asis_f, fix: "0", bin: "536870912"}
+      - with: {variant: asis_g, fix: "0", bin: "536870912"}
+      - with: {variant: asis_h, fix: "0", bin: "536870912"}
+      - with: {variant: asis_i, fix: "0", bin: "536870912"}
+      - with: {variant: asis_j, fix: "0", bin: "536870912"}
+      - with: {variant: fix_a, fix: "1", bin: "536870912"}
+      - with: {variant: fix_b, fix: "1", bin: "536870912"}
+      - with: {variant: fix_c, fix: "1", bin: "536870912"}
+      - with: {variant: fix_d, fix: "1", bin: "536870912"}
+      - with: {variant: bin128_a, fix: "0", bin: "134217728"}
+      - with: {variant: bin128_b, fix: "0", bin: "134217728"}
+
+  cluster:
+    anyscale_sdk_2026: true
+    byod:
+      python_depset: torch_cu128_data_joins_py3.11.lock
+      runtime_env:
+        RAY_DATA_ENABLE_DISK_SHUFFLE: "0"
+        RAY_DATA_PARQUET_DISTINCT_FALLBACK: "{{fix}}"
+        RAY_DATA_PARQUET_BIN_PACKING_BYTES: "{{bin}}"
+        TPCH_REPEAT: "3"
+        TPCH_REPORT_TASKS: "1"
+        TPCH_MAX_SCHED_LOOP_S: "60"
+        RAY_max_direct_call_object_size: "8192"
+        RAY_MAX_LIMIT_FROM_API_SERVER: "100000"
+        RAY_MAX_LIMIT_FROM_DATA_SOURCE: "100000"
+        RAYTEST_MAX_OBJ_STORE_UTIL_PERCENT: "-1"
+    cluster_compute: fixed_size_all_to_all_32x_m5_compute.yaml
+
+  run:
+    timeout: 5400
+    script: python tpch/tpch_q22.py --sf 1000
+
 # Experiment only: round 25, which read task size suits the aggregate tests once
 # dictionary strings are sized from their distinct count (on in every job):
 # aggregate_groups_high_cardinality ("hc", group by l_suppkey and l_shipmode) and
